@@ -1,0 +1,155 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // This application uses passphrase-scoped workspaces without Firebase Auth.
+    // The passphrase is hashed client-side with SHA-256 into a 64-char
+    // lowercase hex workspaceId. Listing top-level `workspaces` is denied
+    // to prevent workspace enumeration.
+    //
+    // Collection: workspaces/{workspaceId}/sessions
+    // Document ID: {sessionId} (1..128 chars, must match `id` field)
+    // Fields:
+    //   - id: string (required, 1..128 chars, immutable, must equal sessionId)
+    //   - topic: string (required, 1..200 chars)
+    //   - level: string (required, 0..120 chars)
+    //   - studyGuideText: string (required, 0..65000 chars)
+    //   - studyGuideTitle: string | null (optional, <= 300 chars if string)
+    //   - difficulty: string (required, enum: 'foundational' | 'intermediate' | 'advanced' | 'challenge')
+    //   - consecutiveAdvancedCorrect: int (required, 0..100)
+    //   - masteryAchieved: bool (required)
+    //   - weakSpots: list (required, size <= 100)
+    //   - solidConcepts: list (required, size <= 200)
+    //   - messages: list (required, size <= 500)
+    //   - createdAt: number (required, > 0, immutable)
+    //   - updatedAt: number (required, >= createdAt)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isValidWorkspaceId(workspaceId) {
+      return workspaceId is string &&
+             workspaceId.matches('^[a-f0-9]{64}$');
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function validStringLength(val, minLen, maxLen) {
+      return val is string &&
+             val.size() >= minLen &&
+             val.size() <= maxLen;
+    }
+
+    function isValidList(val, maxSize) {
+      return val is list && val.size() <= maxSize;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidSession(data, sessionId) {
+      let requiredFields = [
+        'id',
+        'topic',
+        'level',
+        'studyGuideText',
+        'difficulty',
+        'consecutiveAdvancedCorrect',
+        'masteryAchieved',
+        'weakSpots',
+        'solidConcepts',
+        'messages',
+        'createdAt',
+        'updatedAt'
+      ];
+      let allowedFields = [
+        'id',
+        'topic',
+        'level',
+        'studyGuideText',
+        'studyGuideTitle',
+        'difficulty',
+        'consecutiveAdvancedCorrect',
+        'masteryAchieved',
+        'weakSpots',
+        'solidConcepts',
+        'messages',
+        'createdAt',
+        'updatedAt'
+      ];
+      let validDifficulties = [
+        'foundational',
+        'intermediate',
+        'advanced',
+        'challenge'
+      ];
+
+      return hasRequiredFields(data, requiredFields) &&
+             hasOnlyAllowedFields(data, allowedFields) &&
+             validStringLength(data.id, 1, 128) &&
+             data.id == sessionId &&
+             validStringLength(data.topic, 1, 200) &&
+             validStringLength(data.level, 0, 120) &&
+             validStringLength(data.studyGuideText, 0, 65000) &&
+             (!('studyGuideTitle' in data) ||
+               data.studyGuideTitle == null ||
+               validStringLength(data.studyGuideTitle, 0, 300)) &&
+             data.difficulty is string &&
+             data.difficulty in validDifficulties &&
+             data.consecutiveAdvancedCorrect is int &&
+             data.consecutiveAdvancedCorrect >= 0 &&
+             data.consecutiveAdvancedCorrect <= 100 &&
+             data.masteryAchieved is bool &&
+             isValidList(data.weakSpots, 100) &&
+             isValidList(data.solidConcepts, 200) &&
+             isValidList(data.messages, 500) &&
+             data.createdAt is number &&
+             data.createdAt > 0 &&
+             data.updatedAt is number &&
+             data.updatedAt >= data.createdAt;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Explicitly deny top-level workspace reads/writes/listing to prevent enumeration
+    match /workspaces/{workspaceId} {
+      allow read, write: if false;
+
+      match /sessions/{sessionId} {
+        allow get, list: if isValidWorkspaceId(workspaceId);
+        allow create: if isValidWorkspaceId(workspaceId) &&
+                         isValidSession(request.resource.data, sessionId);
+        allow update: if isValidWorkspaceId(workspaceId) &&
+                         isValidSession(request.resource.data, sessionId) &&
+                         areImmutableFieldsUnchanged(['id', 'createdAt']);
+        allow delete: if isValidWorkspaceId(workspaceId);
+      }
+    }
+
+    // Default deny all other paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
