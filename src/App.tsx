@@ -5,6 +5,7 @@ import {
   KeyRound,
   Menu,
   Send,
+  Sparkles,
   Square,
   Target,
 } from "lucide-react";
@@ -12,7 +13,7 @@ import { Sidebar } from "./components/Sidebar";
 import { MasteryPanel } from "./components/MasteryPanel";
 import { NewSessionForm } from "./components/NewSessionForm";
 import { MarkdownMessage } from "./components/MarkdownMessage";
-import { sendTutorTurn, verifyPassphrase } from "./lib/api";
+import { sendTutorTurn } from "./lib/api";
 import {
   hashPassphrase,
   persistSession,
@@ -27,10 +28,13 @@ import type {
 } from "./types";
 
 const PASSPHRASE_KEY = "strict_tutor_passphrase_v1";
+const GEMINI_KEY_STORAGE = "strict_tutor_gemini_key_v1";
 const THEME_KEY = "strict_tutor_theme_v1";
 
 function createId(): string {
-  return crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+  return crypto.randomUUID
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
 function applyTutorTurnToSession(
@@ -38,7 +42,7 @@ function applyTutorTurnToSession(
   res: TutorTurnResponse,
   tutorMessage: ChatMessage
 ): StudySession {
-  let weakSpots: WeakSpot[] = session.weakSpots.map((w) => ({ ...w }));
+  const weakSpots: WeakSpot[] = session.weakSpots.map((w) => ({ ...w }));
   let solidConcepts = [...session.solidConcepts];
 
   for (const cleared of res.clearedConcepts || []) {
@@ -114,6 +118,9 @@ export default function App() {
   const [passphrase, setPassphrase] = useState<string>(
     () => localStorage.getItem(PASSPHRASE_KEY) || ""
   );
+  const [apiKey, setApiKey] = useState<string>(
+    () => localStorage.getItem(GEMINI_KEY_STORAGE) || ""
+  );
   const [workspaceId, setWorkspaceId] = useState<string>("");
   const [sessions, setSessions] = useState<StudySession[]>([]);
   const [syncMode, setSyncMode] = useState<"cloud" | "local">("local");
@@ -125,9 +132,12 @@ export default function App() {
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [trackerOpen, setTrackerOpen] = useState(false);
+
   const [passphraseModalOpen, setPassphraseModalOpen] = useState(false);
   const [draftPassphrase, setDraftPassphrase] = useState(passphrase);
-  const [passphraseError, setPassphraseError] = useState<string | null>(null);
+
+  const [apiKeyModalOpen, setApiKeyModalOpen] = useState(false);
+  const [draftApiKey, setDraftApiKey] = useState(apiKey);
 
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -186,6 +196,13 @@ export default function App() {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [activeSession?.messages.length, isSending]);
 
+  const ensureApiKey = (): boolean => {
+    if (apiKey.trim()) return true;
+    setDraftApiKey("");
+    setApiKeyModalOpen(true);
+    return false;
+  };
+
   const handleStartSession = async (data: {
     topic: string;
     level: string;
@@ -193,6 +210,8 @@ export default function App() {
     studyGuideText: string;
   }) => {
     if (!workspaceId || isSending) return;
+    if (!ensureApiKey()) return;
+
     setErrorBanner(null);
     setIsSending(true);
 
@@ -221,7 +240,7 @@ export default function App() {
         session: newSession,
         userMessage: `Start quizzing me on ${data.topic} (${data.level}).`,
         action: "start",
-        passphrase,
+        apiKey,
       });
 
       const tutorMsg: ChatMessage = {
@@ -253,6 +272,8 @@ export default function App() {
     action: "answer" | "hint" | "report" | "stop" = "answer"
   ) => {
     if (!activeSession || !workspaceId || isSending) return;
+    if (!ensureApiKey()) return;
+
     const trimmed = text.trim();
     if (!trimmed && action === "answer") return;
 
@@ -289,7 +310,7 @@ export default function App() {
         session: activeSession,
         userMessage: displayUserText,
         action,
-        passphrase,
+        apiKey,
       });
 
       const tutorMsg: ChatMessage = {
@@ -339,23 +360,22 @@ export default function App() {
     await persistSession(workspaceId, updated);
   };
 
-  const handleSavePassphrase = async (e: React.FormEvent) => {
+  const handleSavePassphrase = (e: React.FormEvent) => {
     e.preventDefault();
-    setPassphraseError(null);
     const trimmed = draftPassphrase.trim();
-    if (trimmed) {
-      const ok = await verifyPassphrase(trimmed);
-      if (!ok) {
-        setPassphraseError(
-          "Backend rejected that passphrase (or backend is offline). Check and try again."
-        );
-        return;
-      }
-    }
     localStorage.setItem(PASSPHRASE_KEY, trimmed);
     setPassphrase(trimmed);
     setActiveSessionId(null);
     setPassphraseModalOpen(false);
+  };
+
+  const handleSaveApiKey = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = draftApiKey.trim();
+    localStorage.setItem(GEMINI_KEY_STORAGE, trimmed);
+    setApiKey(trimmed);
+    setApiKeyModalOpen(false);
+    setErrorBanner(null);
   };
 
   return (
@@ -365,6 +385,7 @@ export default function App() {
         activeSessionId={activeSessionId}
         syncMode={syncMode}
         hasPassphrase={Boolean(passphrase)}
+        hasApiKey={Boolean(apiKey)}
         theme={theme}
         isOpen={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
@@ -379,8 +400,11 @@ export default function App() {
         onDeleteSession={handleDeleteSession}
         onOpenPassphraseModal={() => {
           setDraftPassphrase(passphrase);
-          setPassphraseError(null);
           setPassphraseModalOpen(true);
+        }}
+        onOpenApiKeyModal={() => {
+          setDraftApiKey(apiKey);
+          setApiKeyModalOpen(true);
         }}
         onToggleTheme={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
       />
@@ -562,6 +586,53 @@ export default function App() {
         />
       )}
 
+      {apiKeyModalOpen && (
+        <div
+          className="modal-backdrop"
+          onClick={() => setApiKeyModalOpen(false)}
+        >
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <Sparkles size={18} />
+              <h3>Gemini API Key</h3>
+            </div>
+            <p className="modal-desc">
+              Stored locally in your browser (never uploaded to any server). Get
+              a free key at{" "}
+              <a
+                href="https://aistudio.google.com/apikey"
+                target="_blank"
+                rel="noreferrer"
+              >
+                aistudio.google.com/apikey
+              </a>
+              .
+            </p>
+            <form onSubmit={handleSaveApiKey} className="modal-form">
+              <input
+                type="password"
+                placeholder="AIza..."
+                value={draftApiKey}
+                onChange={(e) => setDraftApiKey(e.target.value)}
+                autoFocus
+              />
+              <div className="modal-actions">
+                <button
+                  type="button"
+                  className="secondary-btn"
+                  onClick={() => setApiKeyModalOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="primary-btn">
+                  Save Key
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {passphraseModalOpen && (
         <div
           className="modal-backdrop"
@@ -574,7 +645,7 @@ export default function App() {
             </div>
             <p className="modal-desc">
               Enter the same passphrase on any computer or phone to sync your
-              study history live and protect your Gemini API quota.
+              study history live across devices.
             </p>
             <form onSubmit={handleSavePassphrase} className="modal-form">
               <input
@@ -584,9 +655,6 @@ export default function App() {
                 onChange={(e) => setDraftPassphrase(e.target.value)}
                 autoFocus
               />
-              {passphraseError && (
-                <div className="error-text">{passphraseError}</div>
-              )}
               <div className="modal-actions">
                 <button
                   type="button"

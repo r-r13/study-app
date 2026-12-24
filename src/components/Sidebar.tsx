@@ -6,6 +6,7 @@ import {
   KeyRound,
   Moon,
   Plus,
+  Sparkles,
   Sun,
   Trash2,
   X,
@@ -17,6 +18,7 @@ interface SidebarProps {
   activeSessionId: string | null;
   syncMode: "cloud" | "local";
   hasPassphrase: boolean;
+  hasApiKey: boolean;
   theme: "light" | "dark";
   isOpen: boolean;
   onClose: () => void;
@@ -24,6 +26,7 @@ interface SidebarProps {
   onNewSession: () => void;
   onDeleteSession: (id: string) => void;
   onOpenPassphraseModal: () => void;
+  onOpenApiKeyModal: () => void;
   onToggleTheme: () => void;
 }
 
@@ -44,6 +47,7 @@ export function Sidebar({
   activeSessionId,
   syncMode,
   hasPassphrase,
+  hasApiKey,
   theme,
   isOpen,
   onClose,
@@ -51,6 +55,7 @@ export function Sidebar({
   onNewSession,
   onDeleteSession,
   onOpenPassphraseModal,
+  onOpenApiKeyModal,
   onToggleTheme,
 }: SidebarProps) {
   return (
@@ -153,6 +158,16 @@ export function Sidebar({
         </div>
 
         <div className="sidebar-footer">
+          <button
+            type="button"
+            id="api-key-btn"
+            className="footer-btn"
+            onClick={onOpenApiKeyModal}
+          >
+            <Sparkles size={15} />
+            <span>{hasApiKey ? "Gemini Key Saved" : "Add Gemini API Key"}</span>
+          </button>
+
           <button
             type="button"
             id="passphrase-btn"
