@@ -19,6 +19,7 @@ import { verifyPin } from "./lib/crypto";
 import {
   loadTodayUsage,
   recordUsage,
+  subscribeToUsage,
   updateDailyLimit,
 } from "./lib/usage";
 import {
@@ -194,6 +195,7 @@ export default function App() {
     setUsage(loadTodayUsage(workspaceId));
     let unsubSessions: (() => void) | undefined;
     let unsubKey: (() => void) | undefined;
+    let unsubUsage: (() => void) | undefined;
     let cancelled = false;
 
     subscribeToSessions(
@@ -222,10 +224,20 @@ export default function App() {
       else unsubKey = fn;
     });
 
+    subscribeToUsage(workspaceId, (nextUsage) => {
+      if (!cancelled) {
+        setUsage(nextUsage);
+      }
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unsubUsage = fn;
+    });
+
     return () => {
       cancelled = true;
       if (unsubSessions) unsubSessions();
       if (unsubKey) unsubKey();
+      if (unsubUsage) unsubUsage();
     };
   }, [workspaceId, unlockedPin]);
 
@@ -308,7 +320,7 @@ export default function App() {
         action: "start",
         apiKey,
       });
-      setUsage(recordUsage(workspaceId, res.usage?.totalTokens ?? 0));
+      setUsage(await recordUsage(workspaceId, res.usage?.totalTokens ?? 0));
 
       const tutorMsg: ChatMessage = {
         id: createId(),
@@ -379,7 +391,7 @@ export default function App() {
         action,
         apiKey,
       });
-      setUsage(recordUsage(workspaceId, res.usage?.totalTokens ?? 0));
+      setUsage(await recordUsage(workspaceId, res.usage?.totalTokens ?? 0));
 
       const tutorMsg: ChatMessage = {
         id: createId(),
@@ -507,9 +519,9 @@ export default function App() {
           setDraftApiKey(apiKey);
           setApiKeyModalOpen(true);
         }}
-        onChangeDailyLimit={(limit) => {
+        onChangeDailyLimit={async (limit) => {
           if (workspaceId) {
-            setUsage(updateDailyLimit(workspaceId, limit));
+            setUsage(await updateDailyLimit(workspaceId, limit));
           }
         }}
         onToggleTheme={() => setTheme((t) => (t === "light" ? "dark" : "light"))}

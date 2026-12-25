@@ -30,11 +30,20 @@ service cloud.firestore {
     //   - updatedAt: number (required, >= createdAt)
     //
     // Collection: workspaces/{workspaceId}/settings
-    // Document ID: config (only 'config' is allowed)
+    // Document ID: config | usage
+    //
+    // Document ID: config
     // Fields:
     //   - encryptedKey: string (required, 1..2000 chars)
     //   - iv: string (required, 1..100 chars)
     //   - updatedAt: number (required, > 0)
+    //
+    // Document ID: usage
+    // Fields:
+    //   - date: string (required, 8..12 chars, e.g. '2026-12-25')
+    //   - requests: int (required, 0..100000)
+    //   - totalTokens: int (required, 0..1000000000)
+    //   - dailyLimit: int (required, 10..10000)
     //
     // ===============================================================
 
@@ -150,6 +159,28 @@ service cloud.firestore {
              data.updatedAt > 0;
     }
 
+    function isValidSettingsUsage(data) {
+      let requiredAndAllowedFields = [
+        'date',
+        'requests',
+        'totalTokens',
+        'dailyLimit'
+      ];
+
+      return hasRequiredFields(data, requiredAndAllowedFields) &&
+             hasOnlyAllowedFields(data, requiredAndAllowedFields) &&
+             validStringLength(data.date, 8, 12) &&
+             data.requests is int &&
+             data.requests >= 0 &&
+             data.requests <= 100000 &&
+             data.totalTokens is int &&
+             data.totalTokens >= 0 &&
+             data.totalTokens <= 1000000000 &&
+             data.dailyLimit is int &&
+             data.dailyLimit >= 10 &&
+             data.dailyLimit <= 10000;
+    }
+
     // ===============================================================
     // Collection Rules
     // ===============================================================
@@ -170,15 +201,15 @@ service cloud.firestore {
 
       match /settings/{settingId} {
         allow get: if isValidWorkspaceId(workspaceId) &&
-                      settingId == 'config';
+                      settingId in ['config', 'usage'];
         allow create: if isValidWorkspaceId(workspaceId) &&
-                         settingId == 'config' &&
-                         isValidSettingsConfig(request.resource.data);
+                         ((settingId == 'config' && isValidSettingsConfig(request.resource.data)) ||
+                          (settingId == 'usage' && isValidSettingsUsage(request.resource.data)));
         allow update: if isValidWorkspaceId(workspaceId) &&
-                         settingId == 'config' &&
-                         isValidSettingsConfig(request.resource.data);
+                         ((settingId == 'config' && isValidSettingsConfig(request.resource.data)) ||
+                          (settingId == 'usage' && isValidSettingsUsage(request.resource.data)));
         allow delete: if isValidWorkspaceId(workspaceId) &&
-                         settingId == 'config';
+                         settingId in ['config', 'usage'];
       }
     }
 

@@ -113,13 +113,13 @@ export function NewSessionForm({ isLoading, onStart }: NewSessionFormProps) {
                     ? "Reading file..."
                     : studyGuideTitle
                     ? `Loaded: ${studyGuideTitle}`
-                    : "Upload PDF / TXT / MD"}
+                    : "Upload PDF / PPTX / DOCX / TXT"}
                 </span>
               </button>
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".pdf,.txt,.md,.markdown"
+                accept=".pdf,.pptx,.docx,.txt,.md,.markdown,.csv,.tsv,.json,.html,.htm,.rtf,.xml,.py,.js,.ts"
                 hidden
                 onChange={handleFileChange}
               />

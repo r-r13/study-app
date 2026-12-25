@@ -80,7 +80,7 @@ function buildSystemInstruction(session: StudySession): string {
     session.solidConcepts.length > 0 ? session.solidConcepts.join(", ") : "None yet.";
 
   const guideSection = session.studyGuideText?.trim()
-    ? `\nATTACHED NOTES / STUDY GUIDE (base your questions on this material):\n"""\n${session.studyGuideText.slice(0, 28000)}\n"""\n`
+    ? `\nATTACHED NOTES / STUDY GUIDE (base your questions on this material):\n"""\n${session.studyGuideText.slice(0, 12000)}\n"""\n`
     : "";
 
   return `You are a demanding, direct, and fair Strict Tutor quizzing a student until they achieve genuine mastery.
@@ -124,8 +124,8 @@ export async function sendTutorTurn(params: {
 
   const ai = new GoogleGenAI({ apiKey: trimmedKey });
 
-  // Keep a compact window of recent turns to minimize free-tier token usage.
-  const recentHistory = session.messages.slice(-14);
+  // Low-usage mode: keep a compact 8-turn window since weak/solid state is tracked separately.
+  const recentHistory = session.messages.slice(-8);
   const historyBlock =
     recentHistory.length > 0
       ? recentHistory
@@ -162,6 +162,8 @@ ${userMessage || "(Begin session)"}`;
       store: false,
       generation_config: {
         temperature: 0.4,
+        thinking_level: "minimal",
+        max_output_tokens: 700,
       },
       response_format: {
         type: "text",
