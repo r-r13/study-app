@@ -58,4 +58,16 @@ export interface TutorTurnResponse {
   newlySolidConcepts: string[];
   consecutiveAdvancedCorrect: number;
   masteryAchieved: boolean;
+  usage?: {
+    inputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+  };
+}
+
+export interface DailyUsage {
+  date: string;
+  requests: number;
+  totalTokens: number;
+  dailyLimit: number;
 }

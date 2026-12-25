@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   BookOpen,
   CheckCircle2,
@@ -5,19 +6,21 @@ import {
   HardDrive,
   Lock,
   Moon,
+  Pencil,
   Plus,
   Sparkles,
   Sun,
   Trash2,
   X,
 } from "lucide-react";
-import type { StudySession } from "../types";
+import type { DailyUsage, StudySession } from "../types";
 
 interface SidebarProps {
   sessions: StudySession[];
   activeSessionId: string | null;
   syncMode: "cloud" | "local";
   hasApiKey: boolean;
+  usage: DailyUsage;
   theme: "light" | "dark";
   isOpen: boolean;
   onClose: () => void;
@@ -26,6 +29,7 @@ interface SidebarProps {
   onDeleteSession: (id: string) => void;
   onLockApp: () => void;
   onOpenApiKeyModal: () => void;
+  onChangeDailyLimit: (limit: number) => void;
   onToggleTheme: () => void;
 }
 
@@ -46,6 +50,7 @@ export function Sidebar({
   activeSessionId,
   syncMode,
   hasApiKey,
+  usage,
   theme,
   isOpen,
   onClose,
@@ -54,8 +59,24 @@ export function Sidebar({
   onDeleteSession,
   onLockApp,
   onOpenApiKeyModal,
+  onChangeDailyLimit,
   onToggleTheme,
 }: SidebarProps) {
+  const [editingLimit, setEditingLimit] = useState(false);
+  const [draftLimit, setDraftLimit] = useState(String(usage.dailyLimit));
+
+  const pct = Math.min(100, Math.round((usage.requests / usage.dailyLimit) * 100));
+  const barState = pct >= 90 ? "danger" : pct >= 75 ? "warn" : "ok";
+
+  const handleSaveLimit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsed = Number(draftLimit);
+    if (!Number.isNaN(parsed) && parsed > 0) {
+      onChangeDailyLimit(parsed);
+    }
+    setEditingLimit(false);
+  };
+
   return (
     <>
       {isOpen && <div className="drawer-backdrop" onClick={onClose} />}
@@ -156,6 +177,53 @@ export function Sidebar({
         </div>
 
         <div className="sidebar-footer">
+          <div
+            className="usage-card"
+            title="Estimated free-tier usage today. Browsing history uses 0 requests."
+          >
+            <div className="usage-top">
+              <span className="usage-title">Daily Gemini Usage</span>
+              {editingLimit ? (
+                <form onSubmit={handleSaveLimit} className="limit-edit-form">
+                  <input
+                    type="number"
+                    min={10}
+                    max={10000}
+                    value={draftLimit}
+                    onChange={(e) => setDraftLimit(e.target.value)}
+                    onBlur={handleSaveLimit}
+                    autoFocus
+                  />
+                </form>
+              ) : (
+                <button
+                  type="button"
+                  className="usage-count-btn"
+                  title="Edit daily request limit"
+                  onClick={() => {
+                    setDraftLimit(String(usage.dailyLimit));
+                    setEditingLimit(true);
+                  }}
+                >
+                  <span>
+                    {usage.requests} / {usage.dailyLimit}
+                  </span>
+                  <Pencil size={11} />
+                </button>
+              )}
+            </div>
+            <div className="usage-bar">
+              <div
+                className={`usage-fill usage-${barState}`}
+                style={{ width: `${pct}%` }}
+              />
+            </div>
+            <div className="usage-sub">
+              <span>{usage.totalTokens.toLocaleString()} tokens today</span>
+              <span>{pct}%</span>
+            </div>
+          </div>
+
           <button
             type="button"
             id="api-key-btn"

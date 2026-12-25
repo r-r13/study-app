@@ -17,6 +17,11 @@ import { MarkdownMessage } from "./components/MarkdownMessage";
 import { sendTutorTurn } from "./lib/api";
 import { verifyPin } from "./lib/crypto";
 import {
+  loadTodayUsage,
+  recordUsage,
+  updateDailyLimit,
+} from "./lib/usage";
+import {
   hashPassphrase,
   persistEncryptedApiKey,
   persistSession,
@@ -26,6 +31,7 @@ import {
 } from "./lib/storage";
 import type {
   ChatMessage,
+  DailyUsage,
   StudySession,
   TutorTurnResponse,
   WeakSpot,
@@ -125,6 +131,7 @@ export default function App() {
 
   const [apiKey, setApiKey] = useState<string>("");
   const [workspaceId, setWorkspaceId] = useState<string>("");
+  const [usage, setUsage] = useState<DailyUsage>(() => loadTodayUsage("default"));
   const [sessions, setSessions] = useState<StudySession[]>([]);
   const [syncMode, setSyncMode] = useState<"cloud" | "local">("local");
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
@@ -184,6 +191,7 @@ export default function App() {
 
   useEffect(() => {
     if (!workspaceId || !unlockedPin) return;
+    setUsage(loadTodayUsage(workspaceId));
     let unsubSessions: (() => void) | undefined;
     let unsubKey: (() => void) | undefined;
     let cancelled = false;
@@ -300,6 +308,7 @@ export default function App() {
         action: "start",
         apiKey,
       });
+      setUsage(recordUsage(workspaceId, res.usage?.totalTokens ?? 0));
 
       const tutorMsg: ChatMessage = {
         id: createId(),
@@ -370,6 +379,7 @@ export default function App() {
         action,
         apiKey,
       });
+      setUsage(recordUsage(workspaceId, res.usage?.totalTokens ?? 0));
 
       const tutorMsg: ChatMessage = {
         id: createId(),
@@ -479,6 +489,7 @@ export default function App() {
         activeSessionId={activeSessionId}
         syncMode={syncMode}
         hasApiKey={Boolean(apiKey)}
+        usage={usage}
         theme={theme}
         isOpen={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
@@ -495,6 +506,11 @@ export default function App() {
         onOpenApiKeyModal={() => {
           setDraftApiKey(apiKey);
           setApiKeyModalOpen(true);
+        }}
+        onChangeDailyLimit={(limit) => {
+          if (workspaceId) {
+            setUsage(updateDailyLimit(workspaceId, limit));
+          }
         }}
         onToggleTheme={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
       />

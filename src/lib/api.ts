@@ -175,7 +175,23 @@ ${userMessage || "(Begin session)"}`;
       throw new Error("Empty response from Gemini.");
     }
 
-    return JSON.parse(rawText) as TutorTurnResponse;
+    const parsed = JSON.parse(rawText) as TutorTurnResponse;
+    const u = interaction.usage as
+      | {
+          total_input_tokens?: number;
+          total_output_tokens?: number;
+          total_tokens?: number;
+        }
+      | undefined;
+
+    return {
+      ...parsed,
+      usage: {
+        inputTokens: u?.total_input_tokens ?? 0,
+        outputTokens: u?.total_output_tokens ?? 0,
+        totalTokens: u?.total_tokens ?? 0,
+      },
+    };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : "Gemini API error";
     if (msg.includes("429") || msg.toLowerCase().includes("quota")) {
