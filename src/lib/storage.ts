@@ -8,17 +8,14 @@ import {
   setDoc,
 } from "firebase/firestore";
 import { getDb } from "./firebase";
+import { decryptSecret, encryptSecret, sha256Hex } from "./crypto";
 import type { StudySession } from "../types";
 
 const LOCAL_SESSIONS_PREFIX = "strict_tutor_sessions_v1_";
+const LOCAL_KEY_PREFIX = "strict_tutor_gemini_key_v1_";
 
 export async function hashPassphrase(passphrase: string): Promise<string> {
-  const normalized = passphrase.trim() || "strict-tutor-default-workspace";
-  const encoder = new TextEncoder();
-  const data = encoder.encode(normalized);
-  const hashBuffer = await crypto.subtle.digest("SHA-256", data);
-  const hashArray = Array.from(new Uint8Array(hashBuffer));
-  return hashArray.map((b) => b.toString(16).padStart(2, "0")).join("");
+  return sha256Hex(passphrase.trim() || "strict-tutor-default-workspace");
 }
 
 function loadLocalSessions(workspaceId: string): StudySession[] {
@@ -112,4 +109,61 @@ export async function removeSession(
 
   const ref = doc(db, "workspaces", workspaceId, "sessions", sessionId);
   await deleteDoc(ref);
+}
+
+export async function subscribeToEncryptedApiKey(
+  workspaceId: string,
+  pin: string,
+  onKey: (apiKey: string) => void
+): Promise<() => void> {
+  const local = localStorage.getItem(LOCAL_KEY_PREFIX + workspaceId) || "";
+  if (local) onKey(local);
+
+  const db = await getDb();
+  if (!db) return () => {};
+
+  const configRef = doc(db, "workspaces", workspaceId, "settings", "config");
+  return onSnapshot(
+    configRef,
+    async (snap) => {
+      if (!snap.exists()) return;
+      const data = snap.data() as {
+        encryptedKey?: string;
+        iv?: string;
+      };
+      if (!data?.encryptedKey || !data?.iv) return;
+      try {
+        const plain = await decryptSecret(pin, data.encryptedKey, data.iv);
+        if (plain) {
+          localStorage.setItem(LOCAL_KEY_PREFIX + workspaceId, plain);
+          onKey(plain);
+        }
+      } catch {
+        // Ignore decryption failures
+      }
+    },
+    () => {
+      // Ignore permission/offline errors and rely on localStorage
+    }
+  );
+}
+
+export async function persistEncryptedApiKey(
+  workspaceId: string,
+  pin: string,
+  apiKey: string
+): Promise<void> {
+  const trimmed = apiKey.trim();
+  localStorage.setItem(LOCAL_KEY_PREFIX + workspaceId, trimmed);
+
+  const db = await getDb();
+  if (!db || !trimmed) return;
+
+  const { encryptedKey, iv } = await encryptSecret(pin, trimmed);
+  const configRef = doc(db, "workspaces", workspaceId, "settings", "config");
+  await setDoc(configRef, {
+    encryptedKey,
+    iv,
+    updatedAt: Date.now(),
+  });
 }

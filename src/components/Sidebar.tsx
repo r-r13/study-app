@@ -3,7 +3,7 @@ import {
   CheckCircle2,
   Cloud,
   HardDrive,
-  KeyRound,
+  Lock,
   Moon,
   Plus,
   Sparkles,
@@ -17,7 +17,6 @@ interface SidebarProps {
   sessions: StudySession[];
   activeSessionId: string | null;
   syncMode: "cloud" | "local";
-  hasPassphrase: boolean;
   hasApiKey: boolean;
   theme: "light" | "dark";
   isOpen: boolean;
@@ -25,7 +24,7 @@ interface SidebarProps {
   onSelectSession: (id: string) => void;
   onNewSession: () => void;
   onDeleteSession: (id: string) => void;
-  onOpenPassphraseModal: () => void;
+  onLockApp: () => void;
   onOpenApiKeyModal: () => void;
   onToggleTheme: () => void;
 }
@@ -46,7 +45,6 @@ export function Sidebar({
   sessions,
   activeSessionId,
   syncMode,
-  hasPassphrase,
   hasApiKey,
   theme,
   isOpen,
@@ -54,7 +52,7 @@ export function Sidebar({
   onSelectSession,
   onNewSession,
   onDeleteSession,
-  onOpenPassphraseModal,
+  onLockApp,
   onOpenApiKeyModal,
   onToggleTheme,
 }: SidebarProps) {
@@ -165,17 +163,17 @@ export function Sidebar({
             onClick={onOpenApiKeyModal}
           >
             <Sparkles size={15} />
-            <span>{hasApiKey ? "Gemini Key Saved" : "Add Gemini API Key"}</span>
+            <span>{hasApiKey ? "Gemini Key Synced" : "Add Gemini API Key"}</span>
           </button>
 
           <button
             type="button"
-            id="passphrase-btn"
+            id="lock-app-btn"
             className="footer-btn"
-            onClick={onOpenPassphraseModal}
+            onClick={onLockApp}
           >
-            <KeyRound size={15} />
-            <span>{hasPassphrase ? "Sync Passphrase Set" : "Set Sync Passphrase"}</span>
+            <Lock size={15} />
+            <span>Lock Study App</span>
           </button>
 
           <div className="footer-row">

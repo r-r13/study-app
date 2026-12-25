@@ -29,6 +29,13 @@ service cloud.firestore {
     //   - createdAt: number (required, > 0, immutable)
     //   - updatedAt: number (required, >= createdAt)
     //
+    // Collection: workspaces/{workspaceId}/settings
+    // Document ID: config (only 'config' is allowed)
+    // Fields:
+    //   - encryptedKey: string (required, 1..2000 chars)
+    //   - iv: string (required, 1..100 chars)
+    //   - updatedAt: number (required, > 0)
+    //
     // ===============================================================
 
     // ===============================================================
@@ -128,6 +135,21 @@ service cloud.firestore {
              data.updatedAt >= data.createdAt;
     }
 
+    function isValidSettingsConfig(data) {
+      let requiredAndAllowedFields = [
+        'encryptedKey',
+        'iv',
+        'updatedAt'
+      ];
+
+      return hasRequiredFields(data, requiredAndAllowedFields) &&
+             hasOnlyAllowedFields(data, requiredAndAllowedFields) &&
+             validStringLength(data.encryptedKey, 1, 2000) &&
+             validStringLength(data.iv, 1, 100) &&
+             data.updatedAt is number &&
+             data.updatedAt > 0;
+    }
+
     // ===============================================================
     // Collection Rules
     // ===============================================================
@@ -144,6 +166,19 @@ service cloud.firestore {
                          isValidSession(request.resource.data, sessionId) &&
                          areImmutableFieldsUnchanged(['id', 'createdAt']);
         allow delete: if isValidWorkspaceId(workspaceId);
+      }
+
+      match /settings/{settingId} {
+        allow get: if isValidWorkspaceId(workspaceId) &&
+                      settingId == 'config';
+        allow create: if isValidWorkspaceId(workspaceId) &&
+                         settingId == 'config' &&
+                         isValidSettingsConfig(request.resource.data);
+        allow update: if isValidWorkspaceId(workspaceId) &&
+                         settingId == 'config' &&
+                         isValidSettingsConfig(request.resource.data);
+        allow delete: if isValidWorkspaceId(workspaceId) &&
+                         settingId == 'config';
       }
     }
 

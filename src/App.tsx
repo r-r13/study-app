@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   BarChart3,
+  BookOpen,
   HelpCircle,
-  KeyRound,
+  Lock,
   Menu,
   Send,
   Sparkles,
@@ -14,10 +15,13 @@ import { MasteryPanel } from "./components/MasteryPanel";
 import { NewSessionForm } from "./components/NewSessionForm";
 import { MarkdownMessage } from "./components/MarkdownMessage";
 import { sendTutorTurn } from "./lib/api";
+import { verifyPin } from "./lib/crypto";
 import {
   hashPassphrase,
+  persistEncryptedApiKey,
   persistSession,
   removeSession,
+  subscribeToEncryptedApiKey,
   subscribeToSessions,
 } from "./lib/storage";
 import type {
@@ -27,8 +31,7 @@ import type {
   WeakSpot,
 } from "./types";
 
-const PASSPHRASE_KEY = "strict_tutor_passphrase_v1";
-const GEMINI_KEY_STORAGE = "strict_tutor_gemini_key_v1";
+const PIN_STORAGE_KEY = "strict_tutor_unlocked_pin_v1";
 const THEME_KEY = "strict_tutor_theme_v1";
 
 function createId(): string {
@@ -115,12 +118,12 @@ export default function App() {
     return saved === "dark" ? "dark" : "light";
   });
 
-  const [passphrase, setPassphrase] = useState<string>(
-    () => localStorage.getItem(PASSPHRASE_KEY) || ""
-  );
-  const [apiKey, setApiKey] = useState<string>(
-    () => localStorage.getItem(GEMINI_KEY_STORAGE) || ""
-  );
+  const [unlockedPin, setUnlockedPin] = useState<string>("");
+  const [pinChecked, setPinChecked] = useState<boolean>(false);
+  const [pinInput, setPinInput] = useState<string>("");
+  const [pinError, setPinError] = useState<string | null>(null);
+
+  const [apiKey, setApiKey] = useState<string>("");
   const [workspaceId, setWorkspaceId] = useState<string>("");
   const [sessions, setSessions] = useState<StudySession[]>([]);
   const [syncMode, setSyncMode] = useState<"cloud" | "local">("local");
@@ -133,11 +136,8 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [trackerOpen, setTrackerOpen] = useState(false);
 
-  const [passphraseModalOpen, setPassphraseModalOpen] = useState(false);
-  const [draftPassphrase, setDraftPassphrase] = useState(passphrase);
-
   const [apiKeyModalOpen, setApiKeyModalOpen] = useState(false);
-  const [draftApiKey, setDraftApiKey] = useState(apiKey);
+  const [draftApiKey, setDraftApiKey] = useState("");
 
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -146,19 +146,46 @@ export default function App() {
     localStorage.setItem(THEME_KEY, theme);
   }, [theme]);
 
+  // Auto-unlock if previously unlocked on this device with valid PIN
   useEffect(() => {
     let active = true;
-    hashPassphrase(passphrase).then((id) => {
+    const saved = localStorage.getItem(PIN_STORAGE_KEY) || "";
+    if (!saved) {
+      setPinChecked(true);
+      return;
+    }
+    verifyPin(saved).then((ok) => {
+      if (!active) return;
+      if (ok) {
+        setUnlockedPin(saved);
+      } else {
+        localStorage.removeItem(PIN_STORAGE_KEY);
+      }
+      setPinChecked(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!unlockedPin) {
+      setWorkspaceId("");
+      return;
+    }
+    let active = true;
+    hashPassphrase(unlockedPin).then((id) => {
       if (active) setWorkspaceId(id);
     });
     return () => {
       active = false;
     };
-  }, [passphrase]);
+  }, [unlockedPin]);
 
   useEffect(() => {
-    if (!workspaceId) return;
-    let unsub: (() => void) | undefined;
+    if (!workspaceId || !unlockedPin) return;
+    let unsubSessions: (() => void) | undefined;
+    let unsubKey: (() => void) | undefined;
     let cancelled = false;
 
     subscribeToSessions(
@@ -174,18 +201,25 @@ export default function App() {
         }
       }
     ).then((fn) => {
-      if (cancelled) {
-        fn();
-      } else {
-        unsub = fn;
+      if (cancelled) fn();
+      else unsubSessions = fn;
+    });
+
+    subscribeToEncryptedApiKey(workspaceId, unlockedPin, (decryptedKey) => {
+      if (!cancelled && decryptedKey) {
+        setApiKey(decryptedKey);
       }
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unsubKey = fn;
     });
 
     return () => {
       cancelled = true;
-      if (unsub) unsub();
+      if (unsubSessions) unsubSessions();
+      if (unsubKey) unsubKey();
     };
-  }, [workspaceId]);
+  }, [workspaceId, unlockedPin]);
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) ?? null,
@@ -195,6 +229,30 @@ export default function App() {
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [activeSession?.messages.length, isSending]);
+
+  const handleUnlockSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPinError(null);
+    const trimmed = pinInput.trim();
+    const ok = await verifyPin(trimmed);
+    if (!ok) {
+      setPinError("Incorrect PIN. Try again.");
+      return;
+    }
+    localStorage.setItem(PIN_STORAGE_KEY, trimmed);
+    setUnlockedPin(trimmed);
+    setPinInput("");
+  };
+
+  const handleLockApp = () => {
+    localStorage.removeItem(PIN_STORAGE_KEY);
+    setUnlockedPin("");
+    setWorkspaceId("");
+    setSessions([]);
+    setActiveSessionId(null);
+    setApiKey("");
+    setSidebarOpen(false);
+  };
 
   const ensureApiKey = (): boolean => {
     if (apiKey.trim()) return true;
@@ -360,23 +418,59 @@ export default function App() {
     await persistSession(workspaceId, updated);
   };
 
-  const handleSavePassphrase = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = draftPassphrase.trim();
-    localStorage.setItem(PASSPHRASE_KEY, trimmed);
-    setPassphrase(trimmed);
-    setActiveSessionId(null);
-    setPassphraseModalOpen(false);
-  };
-
-  const handleSaveApiKey = (e: React.FormEvent) => {
+  const handleSaveApiKey = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = draftApiKey.trim();
-    localStorage.setItem(GEMINI_KEY_STORAGE, trimmed);
+    if (!workspaceId || !unlockedPin) return;
     setApiKey(trimmed);
     setApiKeyModalOpen(false);
     setErrorBanner(null);
+    try {
+      await persistEncryptedApiKey(workspaceId, unlockedPin, trimmed);
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error ? err.message : "Saved locally, but cloud key sync failed."
+      );
+    }
   };
+
+  if (!pinChecked) {
+    return <div className="lock-screen" />;
+  }
+
+  if (!unlockedPin) {
+    return (
+      <div className="lock-screen">
+        <div className="lock-card">
+          <div className="lock-brand">
+            <BookOpen size={24} className="brand-icon" />
+            <h1>Strict Tutor</h1>
+          </div>
+          <p className="lock-desc">
+            Enter your PIN to unlock your study workspace and sync across
+            devices.
+          </p>
+          <form onSubmit={handleUnlockSubmit} className="modal-form">
+            <div className="pin-input-wrap">
+              <Lock size={16} className="pin-icon" />
+              <input
+                id="pin-input"
+                type="password"
+                placeholder="Enter PIN"
+                value={pinInput}
+                onChange={(e) => setPinInput(e.target.value)}
+                autoFocus
+              />
+            </div>
+            {pinError && <div className="error-text">{pinError}</div>}
+            <button type="submit" id="unlock-btn" className="primary-btn large full-width">
+              Unlock
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="app-shell">
@@ -384,7 +478,6 @@ export default function App() {
         sessions={sessions}
         activeSessionId={activeSessionId}
         syncMode={syncMode}
-        hasPassphrase={Boolean(passphrase)}
         hasApiKey={Boolean(apiKey)}
         theme={theme}
         isOpen={sidebarOpen}
@@ -398,10 +491,7 @@ export default function App() {
           setErrorBanner(null);
         }}
         onDeleteSession={handleDeleteSession}
-        onOpenPassphraseModal={() => {
-          setDraftPassphrase(passphrase);
-          setPassphraseModalOpen(true);
-        }}
+        onLockApp={handleLockApp}
         onOpenApiKeyModal={() => {
           setDraftApiKey(apiKey);
           setApiKeyModalOpen(true);
@@ -597,8 +687,7 @@ export default function App() {
               <h3>Gemini API Key</h3>
             </div>
             <p className="modal-desc">
-              Stored locally in your browser (never uploaded to any server). Get
-              a free key at{" "}
+              Enter your free key from{" "}
               <a
                 href="https://aistudio.google.com/apikey"
                 target="_blank"
@@ -606,7 +695,8 @@ export default function App() {
               >
                 aistudio.google.com/apikey
               </a>
-              .
+              . It is encrypted with your PIN and synced across your devices so
+              you only have to enter it once.
             </p>
             <form onSubmit={handleSaveApiKey} className="modal-form">
               <input
@@ -625,46 +715,7 @@ export default function App() {
                   Cancel
                 </button>
                 <button type="submit" className="primary-btn">
-                  Save Key
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {passphraseModalOpen && (
-        <div
-          className="modal-backdrop"
-          onClick={() => setPassphraseModalOpen(false)}
-        >
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <KeyRound size={18} />
-              <h3>Sync Passphrase</h3>
-            </div>
-            <p className="modal-desc">
-              Enter the same passphrase on any computer or phone to sync your
-              study history live across devices.
-            </p>
-            <form onSubmit={handleSavePassphrase} className="modal-form">
-              <input
-                type="password"
-                placeholder="Enter passphrase (leave blank for default)"
-                value={draftPassphrase}
-                onChange={(e) => setDraftPassphrase(e.target.value)}
-                autoFocus
-              />
-              <div className="modal-actions">
-                <button
-                  type="button"
-                  className="secondary-btn"
-                  onClick={() => setPassphraseModalOpen(false)}
-                >
-                  Cancel
-                </button>
-                <button type="submit" className="primary-btn">
-                  Save &amp; Sync
+                  Save &amp; Sync Key
                 </button>
               </div>
             </form>
