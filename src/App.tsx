@@ -5,6 +5,7 @@ import {
   HelpCircle,
   Lock,
   Menu,
+  RotateCcw,
   Send,
   Sparkles,
   Square,
@@ -14,8 +15,18 @@ import { Sidebar } from "./components/Sidebar";
 import { MasteryPanel } from "./components/MasteryPanel";
 import { NewSessionForm } from "./components/NewSessionForm";
 import { MarkdownMessage } from "./components/MarkdownMessage";
-import { sendTutorTurn } from "./lib/api";
-import { verifyPin } from "./lib/crypto";
+import { sendTutorTurn, transcribePages } from "./lib/api";
+import { extractNotesFromFile } from "./lib/pdf";
+import type { ReadNotesFile } from "./lib/useNotesFile";
+import {
+  OWNER_ID,
+  signInWithPassword,
+  signOutUser,
+  subscribeToSignIn,
+} from "./lib/auth";
+import { updateConcepts } from "./lib/concepts";
+import { clearLegacySecrets } from "./lib/legacy";
+import { carryOverNotes, getNotesCoverage, MAX_NOTES_CHARS } from "./lib/notes";
 import {
   loadTodayUsage,
   recordUsage,
@@ -23,22 +34,21 @@ import {
   updateDailyLimit,
 } from "./lib/usage";
 import {
-  hashPassphrase,
-  persistEncryptedApiKey,
+  clearLocalData,
+  persistApiKey,
   persistSession,
   removeSession,
-  subscribeToEncryptedApiKey,
+  subscribeToApiKey,
   subscribeToSessions,
 } from "./lib/storage";
 import type {
   ChatMessage,
   DailyUsage,
   StudySession,
+  TurnAction,
   TutorTurnResponse,
-  WeakSpot,
 } from "./types";
 
-const PIN_STORAGE_KEY = "strict_tutor_unlocked_pin_v1";
 const THEME_KEY = "strict_tutor_theme_v1";
 
 function createId(): string {
@@ -52,57 +62,12 @@ function applyTutorTurnToSession(
   res: TutorTurnResponse,
   tutorMessage: ChatMessage
 ): StudySession {
-  const weakSpots: WeakSpot[] = session.weakSpots.map((w) => ({ ...w }));
-  let solidConcepts = [...session.solidConcepts];
-
-  for (const cleared of res.clearedConcepts || []) {
-    const idx = weakSpots.findIndex(
-      (w) => w.concept.toLowerCase() === cleared.toLowerCase()
-    );
-    if (idx !== -1) {
-      weakSpots[idx].streak += 1;
-      if (weakSpots[idx].streak >= 2) {
-        const name = weakSpots[idx].concept;
-        weakSpots.splice(idx, 1);
-        if (!solidConcepts.some((s) => s.toLowerCase() === name.toLowerCase())) {
-          solidConcepts.push(name);
-        }
-      }
-    }
-  }
-
-  for (const missed of res.missedConcepts || []) {
-    const idx = weakSpots.findIndex(
-      (w) => w.concept.toLowerCase() === missed.toLowerCase()
-    );
-    if (idx !== -1) {
-      weakSpots[idx].streak = 0;
-      weakSpots[idx].missCount += 1;
-      weakSpots[idx].lastMissedAt = Date.now();
-    } else {
-      weakSpots.push({
-        concept: missed,
-        streak: 0,
-        missCount: 1,
-        lastMissedAt: Date.now(),
-      });
-    }
-    solidConcepts = solidConcepts.filter(
-      (s) => s.toLowerCase() !== missed.toLowerCase()
-    );
-  }
-
-  for (const solid of res.newlySolidConcepts || []) {
-    const isWeak = weakSpots.some(
-      (w) => w.concept.toLowerCase() === solid.toLowerCase()
-    );
-    const alreadySolid = solidConcepts.some(
-      (s) => s.toLowerCase() === solid.toLowerCase()
-    );
-    if (!isWeak && !alreadySolid) {
-      solidConcepts.push(solid);
-    }
-  }
+  const { weakSpots, solidConcepts } = updateConcepts(session, res);
+  const messages = [...session.messages, tutorMessage];
+  const coverage = getNotesCoverage({
+    studyGuideText: session.studyGuideText,
+    messages,
+  });
 
   return {
     ...session,
@@ -111,10 +76,13 @@ function applyTutorTurnToSession(
       typeof res.consecutiveAdvancedCorrect === "number"
         ? res.consecutiveAdvancedCorrect
         : session.consecutiveAdvancedCorrect,
-    masteryAchieved: Boolean(res.masteryAchieved) && weakSpots.length === 0,
+    masteryAchieved:
+      Boolean(res.masteryAchieved) &&
+      weakSpots.length === 0 &&
+      coverage.covered === coverage.total,
     weakSpots,
     solidConcepts,
-    messages: [...session.messages, tutorMessage],
+    messages,
     updatedAt: Date.now(),
   };
 }
@@ -125,13 +93,13 @@ export default function App() {
     return saved === "dark" ? "dark" : "light";
   });
 
-  const [unlockedPin, setUnlockedPin] = useState<string>("");
-  const [pinChecked, setPinChecked] = useState<boolean>(false);
-  const [pinInput, setPinInput] = useState<string>("");
-  const [pinError, setPinError] = useState<string | null>(null);
+  const [userId, setUserId] = useState<string>("");
+  const [passwordInput, setPasswordInput] = useState<string>("");
+  const [authChecked, setAuthChecked] = useState<boolean>(false);
+  const [isSigningIn, setIsSigningIn] = useState<boolean>(false);
+  const [signInError, setSignInError] = useState<string | null>(null);
 
   const [apiKey, setApiKey] = useState<string>("");
-  const [workspaceId, setWorkspaceId] = useState<string>("");
   const [usage, setUsage] = useState<DailyUsage>(() => loadTodayUsage("default"));
   const [sessions, setSessions] = useState<StudySession[]>([]);
   const [syncMode, setSyncMode] = useState<"cloud" | "local">("local");
@@ -154,52 +122,43 @@ export default function App() {
     localStorage.setItem(THEME_KEY, theme);
   }, [theme]);
 
-  // Auto-unlock if previously unlocked on this device with valid PIN
   useEffect(() => {
-    let active = true;
-    const saved = localStorage.getItem(PIN_STORAGE_KEY) || "";
-    if (!saved) {
-      setPinChecked(true);
-      return;
-    }
-    verifyPin(saved).then((ok) => {
-      if (!active) return;
-      if (ok) {
-        setUnlockedPin(saved);
-      } else {
-        localStorage.removeItem(PIN_STORAGE_KEY);
-      }
-      setPinChecked(true);
+    clearLegacySecrets();
+    let unsub: (() => void) | undefined;
+    let cancelled = false;
+    subscribeToSignIn((signedIn) => {
+      if (cancelled) return;
+      // Start clean whenever the app is locked or unlocked.
+      setSessions([]);
+      setActiveSessionId(null);
+      setApiKey("");
+      setDraftApiKey("");
+      setApiKeyModalOpen(false);
+      setInputText("");
+      setErrorBanner(null);
+      setSyncMode("local");
+      setUserId(signedIn ? OWNER_ID : "");
+      setAuthChecked(true);
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unsub = fn;
     });
     return () => {
-      active = false;
+      cancelled = true;
+      if (unsub) unsub();
     };
   }, []);
 
   useEffect(() => {
-    if (!unlockedPin) {
-      setWorkspaceId("");
-      return;
-    }
-    let active = true;
-    hashPassphrase(unlockedPin).then((id) => {
-      if (active) setWorkspaceId(id);
-    });
-    return () => {
-      active = false;
-    };
-  }, [unlockedPin]);
-
-  useEffect(() => {
-    if (!workspaceId || !unlockedPin) return;
-    setUsage(loadTodayUsage(workspaceId));
+    if (!userId) return;
+    setUsage(loadTodayUsage(userId));
     let unsubSessions: (() => void) | undefined;
     let unsubKey: (() => void) | undefined;
     let unsubUsage: (() => void) | undefined;
     let cancelled = false;
 
     subscribeToSessions(
-      workspaceId,
+      userId,
       (items, mode) => {
         if (cancelled) return;
         setSessions(items);
@@ -215,16 +174,22 @@ export default function App() {
       else unsubSessions = fn;
     });
 
-    subscribeToEncryptedApiKey(workspaceId, unlockedPin, (decryptedKey) => {
-      if (!cancelled && decryptedKey) {
-        setApiKey(decryptedKey);
+    subscribeToApiKey(
+      userId,
+      (key) => {
+        if (!cancelled) setApiKey(key);
+      },
+      (err) => {
+        if (!cancelled) {
+          setErrorBanner(`Couldn't load your Gemini key: ${err.message}`);
+        }
       }
-    }).then((fn) => {
+    ).then((fn) => {
       if (cancelled) fn();
       else unsubKey = fn;
     });
 
-    subscribeToUsage(workspaceId, (nextUsage) => {
+    subscribeToUsage(userId, (nextUsage) => {
       if (!cancelled) {
         setUsage(nextUsage);
       }
@@ -239,7 +204,7 @@ export default function App() {
       if (unsubKey) unsubKey();
       if (unsubUsage) unsubUsage();
     };
-  }, [workspaceId, unlockedPin]);
+  }, [userId]);
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) ?? null,
@@ -250,28 +215,37 @@ export default function App() {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [activeSession?.messages.length, isSending]);
 
-  const handleUnlockSubmit = async (e: React.FormEvent) => {
+  const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
-    setPinError(null);
-    const trimmed = pinInput.trim();
-    const ok = await verifyPin(trimmed);
-    if (!ok) {
-      setPinError("Incorrect PIN. Try again.");
-      return;
-    }
-    localStorage.setItem(PIN_STORAGE_KEY, trimmed);
-    setUnlockedPin(trimmed);
-    setPinInput("");
+    setSignInError(null);
+    setIsSigningIn(true);
+    const error = await signInWithPassword(passwordInput);
+    setSignInError(error);
+    if (!error) setPasswordInput("");
+    setIsSigningIn(false);
   };
 
-  const handleLockApp = () => {
-    localStorage.removeItem(PIN_STORAGE_KEY);
-    setUnlockedPin("");
-    setWorkspaceId("");
-    setSessions([]);
-    setActiveSessionId(null);
-    setApiKey("");
-    setSidebarOpen(false);
+  const handleSignOut = async () => {
+    if (isSending) {
+      setErrorBanner("Wait for the tutor to finish replying, then lock the app.");
+      return;
+    }
+    if (
+      syncMode === "local" &&
+      !window.confirm(
+        "Cloud sync isn't active, so recent work on this device may not be saved to the cloud. Lock anyway?"
+      )
+    ) {
+      return;
+    }
+    const signedOutUser = userId;
+    try {
+      await signOutUser();
+      clearLocalData(signedOutUser);
+      setSidebarOpen(false);
+    } catch {
+      setErrorBanner("Couldn't lock the app. Please try again.");
+    }
   };
 
   const ensureApiKey = (): boolean => {
@@ -281,46 +255,58 @@ export default function App() {
     return false;
   };
 
-  const handleStartSession = async (data: {
-    topic: string;
-    level: string;
-    studyGuideTitle: string | null;
-    studyGuideText: string;
-  }) => {
-    if (!workspaceId || isSending) return;
-    if (!ensureApiKey()) return;
+  // Typed text is read on this device. Handwritten or scanned pages have no
+  // text to read, so pictures of them go to Gemini.
+  const readNotesFile: ReadNotesFile = (file, onProgress) =>
+    extractNotesFromFile(file, {
+      onProgress,
+      transcribe: async (images, onWait) => {
+        if (!apiKey.trim()) {
+          throw new Error(
+            "Reading handwriting or scans needs Gemini. Add your Gemini API key, then upload the file again."
+          );
+        }
+        const res = await transcribePages({ images, apiKey, onWait });
+        setUsage(await recordUsage(userId, res.totalTokens));
+        return res.pages;
+      },
+    });
 
+  /** Sends one turn. `session` must not include `userMsg` yet. */
+  const runTurn = async (
+    session: StudySession,
+    userMsg: ChatMessage | null,
+    action: TurnAction
+  ) => {
     setErrorBanner(null);
     setIsSending(true);
 
-    const now = Date.now();
-    const newSession: StudySession = {
-      id: createId(),
-      topic: data.topic,
-      level: data.level,
-      studyGuideTitle: data.studyGuideTitle,
-      studyGuideText: data.studyGuideText,
-      difficulty: "foundational",
-      consecutiveAdvancedCorrect: 0,
-      masteryAchieved: false,
-      weakSpots: [],
-      solidConcepts: [],
-      messages: [],
-      createdAt: now,
-      updatedAt: now,
-    };
+    const pending: StudySession = userMsg
+      ? {
+          ...session,
+          messages: [...session.messages, userMsg],
+          updatedAt: Date.now(),
+        }
+      : session;
 
     try {
-      await persistSession(workspaceId, newSession);
-      setActiveSessionId(newSession.id);
+      await persistSession(userId, pending);
 
       const res = await sendTutorTurn({
-        session: newSession,
-        userMessage: `Start quizzing me on ${data.topic} (${data.level}).`,
-        action: "start",
+        session,
+        userMessage:
+          userMsg?.content ??
+          `Start quizzing me on ${session.topic} (${session.level}).`,
+        action,
         apiKey,
       });
-      setUsage(await recordUsage(workspaceId, res.usage?.totalTokens ?? 0));
+      setUsage(
+        await recordUsage(
+          userId,
+          res.usage?.totalTokens ?? 0,
+          res.usage?.requests
+        )
+      );
 
       const tutorMsg: ChatMessage = {
         id: createId(),
@@ -332,32 +318,63 @@ export default function App() {
           difficulty: res.nextDifficulty,
           questionType: res.questionType,
           conceptsTested: res.conceptsTested,
+          notes: res.notes,
         },
       };
 
-      const updated = applyTutorTurnToSession(newSession, res, tutorMsg);
-      await persistSession(workspaceId, updated);
+      await persistSession(
+        userId,
+        applyTutorTurnToSession(pending, res, tutorMsg)
+      );
     } catch (err) {
       setErrorBanner(
-        err instanceof Error ? err.message : "Failed to start tutor session."
+        err instanceof Error ? err.message : "Failed to get response from tutor."
       );
     } finally {
       setIsSending(false);
     }
   };
 
+  const handleStartSession = async (data: {
+    topic: string;
+    level: string;
+    studyGuideTitle: string | null;
+    studyGuideText: string;
+  }) => {
+    if (!userId || isSending) return;
+    if (!ensureApiKey()) return;
+
+    const now = Date.now();
+    const newSession: StudySession = {
+      id: createId(),
+      topic: data.topic,
+      level: data.level,
+      studyGuideTitle: data.studyGuideTitle,
+      studyGuideText: data.studyGuideText.slice(0, MAX_NOTES_CHARS),
+      difficulty: "foundational",
+      consecutiveAdvancedCorrect: 0,
+      masteryAchieved: false,
+      weakSpots: [],
+      solidConcepts: [],
+      messages: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    setActiveSessionId(newSession.id);
+    await runTurn(newSession, null, "start");
+  };
+
   const handleSendTurn = async (
     text: string,
     action: "answer" | "hint" | "report" | "stop" = "answer"
   ) => {
-    if (!activeSession || !workspaceId || isSending) return;
+    if (!activeSession || !userId || isSending) return;
     if (!ensureApiKey()) return;
 
     const trimmed = text.trim();
     if (!trimmed && action === "answer") return;
 
-    setErrorBanner(null);
-    setIsSending(true);
     if (action === "answer") setInputText("");
 
     const displayUserText =
@@ -374,93 +391,78 @@ export default function App() {
       role: "user",
       content: displayUserText,
       createdAt: Date.now(),
+      meta: { action },
     };
 
-    const sessionWithUser: StudySession = {
-      ...activeSession,
-      messages: [...activeSession.messages, userMsg],
-      updatedAt: Date.now(),
-    };
+    await runTurn(activeSession, userMsg, action);
+  };
 
-    try {
-      await persistSession(workspaceId, sessionWithUser);
+  // A session with no messages, or ending in a student message, is waiting on
+  // a reply that never came.
+  const lastMessage = activeSession?.messages.at(-1);
+  const needsRetry =
+    Boolean(activeSession) && !isSending && lastMessage?.role !== "tutor";
 
-      const res = await sendTutorTurn({
-        session: activeSession,
-        userMessage: displayUserText,
-        action,
-        apiKey,
-      });
-      setUsage(await recordUsage(workspaceId, res.usage?.totalTokens ?? 0));
-
-      const tutorMsg: ChatMessage = {
-        id: createId(),
-        role: "tutor",
-        content: res.reply,
-        createdAt: Date.now(),
-        meta: {
-          outcome: res.outcome,
-          difficulty: res.nextDifficulty,
-          questionType: res.questionType,
-          conceptsTested: res.conceptsTested,
-        },
-      };
-
-      const finalSession = applyTutorTurnToSession(
-        sessionWithUser,
-        res,
-        tutorMsg
-      );
-      await persistSession(workspaceId, finalSession);
-    } catch (err) {
-      setErrorBanner(
-        err instanceof Error ? err.message : "Failed to get response from tutor."
-      );
-    } finally {
-      setIsSending(false);
+  const handleRetry = async () => {
+    if (!activeSession || !needsRetry || !ensureApiKey()) return;
+    if (!lastMessage) {
+      await runTurn(activeSession, null, "start");
+      return;
     }
+    await runTurn(
+      { ...activeSession, messages: activeSession.messages.slice(0, -1) },
+      lastMessage,
+      lastMessage.meta?.action ?? "answer"
+    );
   };
 
   const handleDeleteSession = async (id: string) => {
-    if (!workspaceId) return;
+    if (!userId) return;
     if (activeSessionId === id) {
       setActiveSessionId(null);
     }
-    await removeSession(workspaceId, id);
+    await removeSession(userId, id);
   };
 
   const handleUpdateNotes = async (notes: string, title: string | null) => {
-    if (!activeSession || !workspaceId) return;
+    if (!activeSession || !userId) return;
+    const studyGuideText = notes.slice(0, MAX_NOTES_CHARS);
+    const messages = carryOverNotes(activeSession, studyGuideText);
+    const coverage = getNotesCoverage({ studyGuideText, messages });
     const updated: StudySession = {
       ...activeSession,
-      studyGuideText: notes.slice(0, 60000),
+      studyGuideText,
+      messages,
+      // New material has to be covered before the session counts as mastered.
+      masteryAchieved:
+        activeSession.masteryAchieved && coverage.covered === coverage.total,
       studyGuideTitle: title,
       updatedAt: Date.now(),
     };
-    await persistSession(workspaceId, updated);
+    await persistSession(userId, updated);
   };
 
   const handleSaveApiKey = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = draftApiKey.trim();
-    if (!workspaceId || !unlockedPin) return;
+    if (!userId) return;
     setApiKey(trimmed);
     setApiKeyModalOpen(false);
     setErrorBanner(null);
     try {
-      await persistEncryptedApiKey(workspaceId, unlockedPin, trimmed);
+      await persistApiKey(userId, trimmed);
     } catch (err) {
       setErrorBanner(
-        err instanceof Error ? err.message : "Saved locally, but cloud key sync failed."
+        err instanceof Error ? err.message : "Your key works for now but couldn't be saved."
       );
     }
   };
 
-  if (!pinChecked) {
+  if (!authChecked) {
     return <div className="lock-screen" />;
   }
 
-  if (!unlockedPin) {
+  if (!userId) {
     return (
       <div className="lock-screen">
         <div className="lock-card">
@@ -469,24 +471,35 @@ export default function App() {
             <h1>Strict Tutor</h1>
           </div>
           <p className="lock-desc">
-            Enter your PIN to unlock your study workspace and sync across
-            devices.
+            Enter your password to open your study workspace. This device will
+            stay unlocked until you lock it.
           </p>
-          <form onSubmit={handleUnlockSubmit} className="modal-form">
-            <div className="pin-input-wrap">
-              <Lock size={16} className="pin-icon" />
+          <form onSubmit={handleSignIn} className="modal-form">
+            <div className="password-input-wrap">
+              <Lock size={16} className="password-icon" />
               <input
-                id="pin-input"
+                id="password-input"
                 type="password"
-                placeholder="Enter PIN"
-                value={pinInput}
-                onChange={(e) => setPinInput(e.target.value)}
+                placeholder="Enter password"
+                aria-label="Password"
+                autoComplete="current-password"
+                value={passwordInput}
+                onChange={(e) => setPasswordInput(e.target.value)}
                 autoFocus
               />
             </div>
-            {pinError && <div className="error-text">{pinError}</div>}
-            <button type="submit" id="unlock-btn" className="primary-btn large full-width">
-              Unlock
+            {signInError && (
+              <div className="error-text" role="alert">
+                {signInError}
+              </div>
+            )}
+            <button
+              type="submit"
+              id="unlock-btn"
+              className="primary-btn large full-width"
+              disabled={isSigningIn || !passwordInput}
+            >
+              {isSigningIn ? "Unlocking..." : "Unlock"}
             </button>
           </form>
         </div>
@@ -514,14 +527,14 @@ export default function App() {
           setErrorBanner(null);
         }}
         onDeleteSession={handleDeleteSession}
-        onLockApp={handleLockApp}
+        onLockApp={handleSignOut}
         onOpenApiKeyModal={() => {
           setDraftApiKey(apiKey);
           setApiKeyModalOpen(true);
         }}
         onChangeDailyLimit={async (limit) => {
-          if (workspaceId) {
-            setUsage(await updateDailyLimit(workspaceId, limit));
+          if (userId) {
+            setUsage(await updateDailyLimit(userId, limit));
           }
         }}
         onToggleTheme={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
@@ -576,7 +589,11 @@ export default function App() {
         )}
 
         {!activeSession ? (
-          <NewSessionForm isLoading={isSending} onStart={handleStartSession} />
+          <NewSessionForm
+            isLoading={isSending}
+            onReadFile={readNotesFile}
+            onStart={handleStartSession}
+          />
         ) : (
           <div className="chat-container">
             <div className="messages-scroll">
@@ -623,6 +640,23 @@ export default function App() {
                   <div className="message-bubble tutor-bubble thinking-bubble">
                     Evaluating your answer...
                   </div>
+                </div>
+              )}
+              {needsRetry && (
+                <div className="retry-row">
+                  <span>
+                    {lastMessage
+                      ? "The tutor hasn't replied to this."
+                      : "The quiz hasn't started yet."}
+                  </span>
+                  <button
+                    type="button"
+                    className="secondary-btn small"
+                    onClick={handleRetry}
+                  >
+                    <RotateCcw size={13} />
+                    <span>Try again</span>
+                  </button>
                 </div>
               )}
               <div ref={chatEndRef} />
@@ -697,8 +731,12 @@ export default function App() {
 
       {activeSession && (
         <MasteryPanel
+          // Remount per session so a notes draft can't be saved to another one.
+          key={activeSession.id}
           session={activeSession}
           isOpen={trackerOpen}
+          isBusy={isSending}
+          onReadFile={readNotesFile}
           onClose={() => setTrackerOpen(false)}
           onUpdateNotes={handleUpdateNotes}
         />
@@ -723,8 +761,8 @@ export default function App() {
               >
                 aistudio.google.com/apikey
               </a>
-              . It is encrypted with your PIN and synced across your devices so
-              you only have to enter it once.
+              . It is saved in your private database and synced across your
+              devices, so you only have to enter it once.
             </p>
             <form onSubmit={handleSaveApiKey} className="modal-form">
               <input

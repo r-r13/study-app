@@ -1,9 +1,12 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { FileUp, Play, Sparkles } from "lucide-react";
-import { extractTextFromFile } from "../lib/pdf";
+import { MAX_NOTES_CHARS } from "../lib/notes";
+import { ACCEPTED_NOTE_FILES } from "../lib/pdf";
+import { useNotesFile, type ReadNotesFile } from "../lib/useNotesFile";
 
 interface NewSessionFormProps {
   isLoading: boolean;
+  onReadFile: ReadNotesFile;
   onStart: (data: {
     topic: string;
     level: string;
@@ -19,36 +22,20 @@ const EXAMPLE_TOPICS = [
   { topic: "US History: Reconstruction Era", level: "APUSH" },
 ];
 
-export function NewSessionForm({ isLoading, onStart }: NewSessionFormProps) {
+export function NewSessionForm({
+  isLoading,
+  onReadFile,
+  onStart,
+}: NewSessionFormProps) {
   const [topic, setTopic] = useState("");
   const [level, setLevel] = useState("");
   const [studyGuideText, setStudyGuideText] = useState("");
   const [studyGuideTitle, setStudyGuideTitle] = useState<string | null>(null);
-  const [fileError, setFileError] = useState<string | null>(null);
-  const [extracting, setExtracting] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setFileError(null);
-    setExtracting(true);
-    try {
-      const text = await extractTextFromFile(file);
-      if (!text) {
-        setFileError("Could not extract readable text from that file.");
-      } else {
-        setStudyGuideTitle(file.name);
-        setStudyGuideText(text.slice(0, 60000));
-      }
-    } catch (err) {
-      setFileError(
-        err instanceof Error ? err.message : "Failed to read file."
-      );
-    } finally {
-      setExtracting(false);
-    }
-  };
+  const notesFile = useNotesFile(onReadFile, (text, fileName) => {
+    setStudyGuideTitle(fileName);
+    setStudyGuideText(text);
+  });
+  const extracting = notesFile.progress !== null;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -104,24 +91,24 @@ export function NewSessionForm({ isLoading, onStart }: NewSessionFormProps) {
               <button
                 type="button"
                 className="upload-chip"
-                onClick={() => fileInputRef.current?.click()}
+                onClick={() => notesFile.inputRef.current?.click()}
                 disabled={extracting}
               >
                 <FileUp size={14} />
                 <span>
-                  {extracting
-                    ? "Reading file..."
+                  {notesFile.progress
+                    ? notesFile.progress
                     : studyGuideTitle
                     ? `Loaded: ${studyGuideTitle}`
-                    : "Upload PDF / PPTX / DOCX / TXT"}
+                    : "Upload PDF / DOCX / PPTX / Photo"}
                 </span>
               </button>
               <input
-                ref={fileInputRef}
+                ref={notesFile.inputRef}
                 type="file"
-                accept=".pdf,.pptx,.docx,.txt,.md,.markdown,.csv,.tsv,.json,.html,.htm,.rtf,.xml,.py,.js,.ts"
+                accept={ACCEPTED_NOTE_FILES}
                 hidden
-                onChange={handleFileChange}
+                onChange={notesFile.handleChange}
               />
             </div>
             <textarea
@@ -131,7 +118,19 @@ export function NewSessionForm({ isLoading, onStart }: NewSessionFormProps) {
               value={studyGuideText}
               onChange={(e) => setStudyGuideText(e.target.value)}
             />
-            {fileError && <div className="error-text">{fileError}</div>}
+            {studyGuideText.length > MAX_NOTES_CHARS && (
+              <div className="error-text" role="status">
+                These notes are too long. Only the first{" "}
+                {MAX_NOTES_CHARS.toLocaleString()} of{" "}
+                {studyGuideText.length.toLocaleString()} characters will be used, so
+                consider splitting them into separate sessions.
+              </div>
+            )}
+            {notesFile.error && (
+              <div className="error-text" role="alert">
+                {notesFile.error}
+              </div>
+            )}
           </div>
 
           <button

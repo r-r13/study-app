@@ -8,19 +8,20 @@ import {
   setDoc,
 } from "firebase/firestore";
 import { getDb } from "./firebase";
-import { decryptSecret, encryptSecret, sha256Hex } from "./crypto";
 import type { StudySession } from "../types";
 
 const LOCAL_SESSIONS_PREFIX = "strict_tutor_sessions_v1_";
-const LOCAL_KEY_PREFIX = "strict_tutor_gemini_key_v1_";
+const LOCAL_USAGE_PREFIX = "strict_tutor_usage_v1_";
 
-export async function hashPassphrase(passphrase: string): Promise<string> {
-  return sha256Hex(passphrase.trim() || "strict-tutor-default-workspace");
+/** Removes cached data from the device when the app is locked. */
+export function clearLocalData(userId: string): void {
+  localStorage.removeItem(LOCAL_SESSIONS_PREFIX + userId);
+  localStorage.removeItem(LOCAL_USAGE_PREFIX + userId);
 }
 
-function loadLocalSessions(workspaceId: string): StudySession[] {
+function loadLocalSessions(userId: string): StudySession[] {
   try {
-    const raw = localStorage.getItem(LOCAL_SESSIONS_PREFIX + workspaceId);
+    const raw = localStorage.getItem(LOCAL_SESSIONS_PREFIX + userId);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -29,10 +30,10 @@ function loadLocalSessions(workspaceId: string): StudySession[] {
   }
 }
 
-function saveLocalSessions(workspaceId: string, sessions: StudySession[]) {
+function saveLocalSessions(userId: string, sessions: StudySession[]) {
   try {
     localStorage.setItem(
-      LOCAL_SESSIONS_PREFIX + workspaceId,
+      LOCAL_SESSIONS_PREFIX + userId,
       JSON.stringify(sessions)
     );
   } catch {
@@ -41,24 +42,24 @@ function saveLocalSessions(workspaceId: string, sessions: StudySession[]) {
 }
 
 export async function subscribeToSessions(
-  workspaceId: string,
+  userId: string,
   onUpdate: (sessions: StudySession[], mode: "cloud" | "local") => void,
   onError?: (err: Error) => void
 ): Promise<() => void> {
   const db = await getDb();
 
   if (!db) {
-    onUpdate(loadLocalSessions(workspaceId), "local");
+    onUpdate(loadLocalSessions(userId), "local");
     const handleStorage = (e: StorageEvent) => {
-      if (e.key === LOCAL_SESSIONS_PREFIX + workspaceId) {
-        onUpdate(loadLocalSessions(workspaceId), "local");
+      if (e.key === LOCAL_SESSIONS_PREFIX + userId) {
+        onUpdate(loadLocalSessions(userId), "local");
       }
     };
     window.addEventListener("storage", handleStorage);
     return () => window.removeEventListener("storage", handleStorage);
   }
 
-  const sessionsRef = collection(db, "workspaces", workspaceId, "sessions");
+  const sessionsRef = collection(db, "users", userId, "sessions");
   const q = query(sessionsRef, orderBy("updatedAt", "desc"));
 
   const unsubscribe = onSnapshot(
@@ -67,11 +68,11 @@ export async function subscribeToSessions(
       const items: StudySession[] = snapshot.docs.map(
         (d) => d.data() as StudySession
       );
-      saveLocalSessions(workspaceId, items);
+      saveLocalSessions(userId, items);
       onUpdate(items, "cloud");
     },
     (error) => {
-      onUpdate(loadLocalSessions(workspaceId), "local");
+      onUpdate(loadLocalSessions(userId), "local");
       if (onError) onError(error);
     }
   );
@@ -80,90 +81,68 @@ export async function subscribeToSessions(
 }
 
 export async function persistSession(
-  workspaceId: string,
+  userId: string,
   session: StudySession
 ): Promise<void> {
-  const existing = loadLocalSessions(workspaceId).filter(
+  const existing = loadLocalSessions(userId).filter(
     (s) => s.id !== session.id
   );
-  saveLocalSessions(workspaceId, [session, ...existing]);
+  saveLocalSessions(userId, [session, ...existing]);
 
   const db = await getDb();
   if (!db) return;
 
-  const ref = doc(db, "workspaces", workspaceId, "sessions", session.id);
+  const ref = doc(db, "users", userId, "sessions", session.id);
   await setDoc(ref, session);
 }
 
 export async function removeSession(
-  workspaceId: string,
+  userId: string,
   sessionId: string
 ): Promise<void> {
-  const existing = loadLocalSessions(workspaceId).filter(
+  const existing = loadLocalSessions(userId).filter(
     (s) => s.id !== sessionId
   );
-  saveLocalSessions(workspaceId, existing);
+  saveLocalSessions(userId, existing);
 
   const db = await getDb();
   if (!db) return;
 
-  const ref = doc(db, "workspaces", workspaceId, "sessions", sessionId);
+  const ref = doc(db, "users", userId, "sessions", sessionId);
   await deleteDoc(ref);
 }
 
-export async function subscribeToEncryptedApiKey(
-  workspaceId: string,
-  pin: string,
-  onKey: (apiKey: string) => void
+// The Gemini key is kept only in the private settings document,
+// never in localStorage.
+export async function subscribeToApiKey(
+  userId: string,
+  onKey: (apiKey: string) => void,
+  onError: (err: Error) => void
 ): Promise<() => void> {
-  const local = localStorage.getItem(LOCAL_KEY_PREFIX + workspaceId) || "";
-  if (local) onKey(local);
-
   const db = await getDb();
   if (!db) return () => {};
 
-  const configRef = doc(db, "workspaces", workspaceId, "settings", "config");
   return onSnapshot(
-    configRef,
-    async (snap) => {
-      if (!snap.exists()) return;
-      const data = snap.data() as {
-        encryptedKey?: string;
-        iv?: string;
-      };
-      if (!data?.encryptedKey || !data?.iv) return;
-      try {
-        const plain = await decryptSecret(pin, data.encryptedKey, data.iv);
-        if (plain) {
-          localStorage.setItem(LOCAL_KEY_PREFIX + workspaceId, plain);
-          onKey(plain);
-        }
-      } catch {
-        // Ignore decryption failures
-      }
+    doc(db, "users", userId, "settings", "config"),
+    (snap) => {
+      const key = snap.data()?.geminiApiKey;
+      onKey(typeof key === "string" ? key : "");
     },
-    () => {
-      // Ignore permission/offline errors and rely on localStorage
-    }
+    onError
   );
 }
 
-export async function persistEncryptedApiKey(
-  workspaceId: string,
-  pin: string,
+export async function persistApiKey(
+  userId: string,
   apiKey: string
 ): Promise<void> {
-  const trimmed = apiKey.trim();
-  localStorage.setItem(LOCAL_KEY_PREFIX + workspaceId, trimmed);
-
   const db = await getDb();
-  if (!db || !trimmed) return;
+  if (!db) throw new Error("Couldn't connect to Firebase, so the key wasn't saved.");
 
-  const { encryptedKey, iv } = await encryptSecret(pin, trimmed);
-  const configRef = doc(db, "workspaces", workspaceId, "settings", "config");
-  await setDoc(configRef, {
-    encryptedKey,
-    iv,
-    updatedAt: Date.now(),
-  });
+  const ref = doc(db, "users", userId, "settings", "config");
+  if (!apiKey) {
+    await deleteDoc(ref);
+    return;
+  }
+  await setDoc(ref, { geminiApiKey: apiKey, updatedAt: Date.now() });
 }

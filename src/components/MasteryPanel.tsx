@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   AlertTriangle,
   Award,
@@ -6,14 +6,21 @@ import {
   ChevronDown,
   ChevronUp,
   FileText,
+  FileUp,
   Target,
   X,
 } from "lucide-react";
+import { getNotesCoverage, MAX_NOTES_CHARS } from "../lib/notes";
+import { ACCEPTED_NOTE_FILES } from "../lib/pdf";
+import { useNotesFile, type ReadNotesFile } from "../lib/useNotesFile";
 import type { StudySession } from "../types";
 
 interface MasteryPanelProps {
   session: StudySession;
   isOpen: boolean;
+  /** True while the tutor is replying; its save would overwrite new notes. */
+  isBusy: boolean;
+  onReadFile: ReadNotesFile;
   onClose: () => void;
   onUpdateNotes: (notes: string, title: string | null) => void;
 }
@@ -28,12 +35,23 @@ const DIFFICULTY_LABELS: Record<string, string> = {
 export function MasteryPanel({
   session,
   isOpen,
+  isBusy,
+  onReadFile,
   onClose,
   onUpdateNotes,
 }: MasteryPanelProps) {
   const [notesExpanded, setNotesExpanded] = useState(false);
   const [editingNotes, setEditingNotes] = useState(false);
   const [draftNotes, setDraftNotes] = useState(session.studyGuideText);
+
+  const notesFile = useNotesFile(onReadFile, (text) =>
+    setDraftNotes((prev) =>
+      prev.trim() ? `${prev.trimEnd()}\n\n${text}` : text
+    )
+  );
+  const readingFile = notesFile.progress !== null;
+
+  const notesCoverage = useMemo(() => getNotesCoverage(session), [session]);
 
   const handleSaveNotes = () => {
     onUpdateNotes(draftNotes, session.studyGuideTitle || "Custom Notes");
@@ -84,6 +102,17 @@ export function MasteryPanel({
                 }}
               />
             </div>
+            {notesCoverage.total > 1 && (
+              <div
+                className="stat-row"
+                title="Your notes are quizzed in sections. Mastery needs at least one answer from each."
+              >
+                <span className="stat-label">Notes Covered</span>
+                <span className="stat-value">
+                  {notesCoverage.covered} / {notesCoverage.total} sections
+                </span>
+              </div>
+            )}
             {session.masteryAchieved && (
               <div className="mastery-banner">
                 <Award size={16} />
@@ -145,10 +174,7 @@ export function MasteryPanel({
             <button
               type="button"
               className="notes-toggle"
-              onClick={() => {
-                setNotesExpanded(!notesExpanded);
-                setDraftNotes(session.studyGuideText);
-              }}
+              onClick={() => setNotesExpanded(!notesExpanded)}
             >
               <span className="panel-section-header">
                 <FileText size={15} />
@@ -171,6 +197,37 @@ export function MasteryPanel({
                       onChange={(e) => setDraftNotes(e.target.value)}
                       placeholder="Paste study notes or key concepts..."
                     />
+                    {draftNotes.length > MAX_NOTES_CHARS && (
+                      <div className="error-text" role="status">
+                        These notes are too long. Only the first{" "}
+                        {MAX_NOTES_CHARS.toLocaleString()} of{" "}
+                        {draftNotes.length.toLocaleString()} characters will be used, so
+                        consider splitting them into separate sessions.
+                      </div>
+                    )}
+                    {notesFile.error && (
+                      <div className="error-text" role="alert">
+                        {notesFile.error}
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      className="secondary-btn small full-width"
+                      disabled={readingFile}
+                      onClick={() => notesFile.inputRef.current?.click()}
+                    >
+                      <FileUp size={14} />
+                      <span>
+                        {notesFile.progress ?? "Add PDF / DOCX / PPTX / Photo"}
+                      </span>
+                    </button>
+                    <input
+                      ref={notesFile.inputRef}
+                      type="file"
+                      accept={ACCEPTED_NOTE_FILES}
+                      hidden
+                      onChange={notesFile.handleChange}
+                    />
                     <div className="notes-actions">
                       <button
                         type="button"
@@ -182,6 +239,7 @@ export function MasteryPanel({
                       <button
                         type="button"
                         className="primary-btn small"
+                        disabled={isBusy || readingFile}
                         onClick={handleSaveNotes}
                       >
                         Save Notes
@@ -201,10 +259,11 @@ export function MasteryPanel({
                       className="secondary-btn small full-width"
                       onClick={() => {
                         setDraftNotes(session.studyGuideText);
+                        notesFile.setError(null);
                         setEditingNotes(true);
                       }}
                     >
-                      {session.studyGuideText ? "Edit Notes" : "Attach Notes"}
+                      {session.studyGuideText ? "Edit or Add Notes" : "Attach Notes"}
                     </button>
                   </>
                 )}

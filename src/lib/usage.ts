@@ -13,10 +13,10 @@ export function getTodayKey(): string {
   return `${y}-${m}-${d}`;
 }
 
-export function loadTodayUsage(workspaceId: string): DailyUsage {
+export function loadTodayUsage(userId: string): DailyUsage {
   const today = getTodayKey();
   try {
-    const raw = localStorage.getItem(USAGE_PREFIX + workspaceId);
+    const raw = localStorage.getItem(USAGE_PREFIX + userId);
     if (!raw) {
       return {
         date: today,
@@ -37,7 +37,7 @@ export function loadTodayUsage(workspaceId: string): DailyUsage {
         totalTokens: 0,
         dailyLimit: limit,
       };
-      localStorage.setItem(USAGE_PREFIX + workspaceId, JSON.stringify(reset));
+      localStorage.setItem(USAGE_PREFIX + userId, JSON.stringify(reset));
       return reset;
     }
     return {
@@ -56,24 +56,24 @@ export function loadTodayUsage(workspaceId: string): DailyUsage {
   }
 }
 
-function saveLocalUsage(workspaceId: string, usage: DailyUsage) {
+function saveLocalUsage(userId: string, usage: DailyUsage) {
   try {
-    localStorage.setItem(USAGE_PREFIX + workspaceId, JSON.stringify(usage));
+    localStorage.setItem(USAGE_PREFIX + userId, JSON.stringify(usage));
   } catch {
     // Ignore storage errors
   }
 }
 
 export async function subscribeToUsage(
-  workspaceId: string,
+  userId: string,
   onUpdate: (usage: DailyUsage) => void
 ): Promise<() => void> {
-  onUpdate(loadTodayUsage(workspaceId));
+  onUpdate(loadTodayUsage(userId));
 
   const db = await getDb();
   if (!db) return () => {};
 
-  const usageRef = doc(db, "workspaces", workspaceId, "settings", "usage");
+  const usageRef = doc(db, "users", userId, "settings", "usage");
   return onSnapshot(
     usageRef,
     (snap) => {
@@ -101,7 +101,7 @@ export async function subscribeToUsage(
               dailyLimit: limit,
             };
 
-      saveLocalUsage(workspaceId, normalized);
+      saveLocalUsage(userId, normalized);
       onUpdate(normalized);
     },
     () => {
@@ -111,26 +111,27 @@ export async function subscribeToUsage(
 }
 
 export async function recordUsage(
-  workspaceId: string,
-  tokens: number
+  userId: string,
+  tokens: number,
+  requests = 1
 ): Promise<DailyUsage> {
   const today = getTodayKey();
   const safeTokens = Math.max(0, Math.round(tokens));
 
-  const localCurrent = loadTodayUsage(workspaceId);
+  const localCurrent = loadTodayUsage(userId);
   const localNext: DailyUsage = {
     ...localCurrent,
     date: today,
-    requests: localCurrent.requests + 1,
+    requests: localCurrent.requests + requests,
     totalTokens: localCurrent.totalTokens + safeTokens,
   };
-  saveLocalUsage(workspaceId, localNext);
+  saveLocalUsage(userId, localNext);
 
   const db = await getDb();
   if (!db) return localNext;
 
   try {
-    const usageRef = doc(db, "workspaces", workspaceId, "settings", "usage");
+    const usageRef = doc(db, "users", userId, "settings", "usage");
     const synced = await runTransaction(db, async (tx) => {
       const snap = await tx.get(usageRef);
       let next: DailyUsage;
@@ -145,7 +146,8 @@ export async function recordUsage(
         if (data.date === today) {
           next = {
             date: today,
-            requests: (typeof data.requests === "number" ? data.requests : 0) + 1,
+            requests:
+              (typeof data.requests === "number" ? data.requests : 0) + requests,
             totalTokens:
               (typeof data.totalTokens === "number" ? data.totalTokens : 0) +
               safeTokens,
@@ -154,7 +156,7 @@ export async function recordUsage(
         } else {
           next = {
             date: today,
-            requests: 1,
+            requests,
             totalTokens: safeTokens,
             dailyLimit: limit,
           };
@@ -163,7 +165,7 @@ export async function recordUsage(
       tx.set(usageRef, next);
       return next;
     });
-    saveLocalUsage(workspaceId, synced);
+    saveLocalUsage(userId, synced);
     return synced;
   } catch {
     return localNext;
@@ -171,19 +173,19 @@ export async function recordUsage(
 }
 
 export async function updateDailyLimit(
-  workspaceId: string,
+  userId: string,
   dailyLimit: number
 ): Promise<DailyUsage> {
-  const current = loadTodayUsage(workspaceId);
+  const current = loadTodayUsage(userId);
   const clamped = Math.max(10, Math.min(10000, Math.round(dailyLimit)));
   const next: DailyUsage = { ...current, dailyLimit: clamped };
-  saveLocalUsage(workspaceId, next);
+  saveLocalUsage(userId, next);
 
   const db = await getDb();
   if (!db) return next;
 
   try {
-    const usageRef = doc(db, "workspaces", workspaceId, "settings", "usage");
+    const usageRef = doc(db, "users", userId, "settings", "usage");
     await setDoc(usageRef, next);
   } catch {
     // Ignore if Firestore not enabled yet

@@ -7,18 +7,18 @@ service cloud.firestore {
     // Assumed Data Model
     // ===============================================================
     //
-    // This application uses passphrase-scoped workspaces without Firebase Auth.
-    // The passphrase is hashed client-side with SHA-256 into a 64-char
-    // lowercase hex workspaceId. Listing top-level `workspaces` is denied
-    // to prevent workspace enumeration.
+    // This is a single-user app. Everything lives under users/owner, and only
+    // the one owner@example.com password login can read or write it. That
+    // address is a placeholder and must match OWNER_EMAIL in src/lib/auth.ts. The old PIN-based `workspaces` collection
+    // has no rule here, so the default deny blocks all access to it.
     //
-    // Collection: workspaces/{workspaceId}/sessions
+    // Collection: users/{userId}/sessions
     // Document ID: {sessionId} (1..128 chars, must match `id` field)
     // Fields:
     //   - id: string (required, 1..128 chars, immutable, must equal sessionId)
     //   - topic: string (required, 1..200 chars)
     //   - level: string (required, 0..120 chars)
-    //   - studyGuideText: string (required, 0..65000 chars)
+    //   - studyGuideText: string (required, 0..200000 chars; matches MAX_NOTES_CHARS)
     //   - studyGuideTitle: string | null (optional, <= 300 chars if string)
     //   - difficulty: string (required, enum: 'foundational' | 'intermediate' | 'advanced' | 'challenge')
     //   - consecutiveAdvancedCorrect: int (required, 0..100)
@@ -29,13 +29,12 @@ service cloud.firestore {
     //   - createdAt: number (required, > 0, immutable)
     //   - updatedAt: number (required, >= createdAt)
     //
-    // Collection: workspaces/{workspaceId}/settings
+    // Collection: users/{userId}/settings
     // Document ID: config | usage
     //
     // Document ID: config
     // Fields:
-    //   - encryptedKey: string (required, 1..2000 chars)
-    //   - iv: string (required, 1..100 chars)
+    //   - geminiApiKey: string (required, 1..500 chars)
     //   - updatedAt: number (required, > 0)
     //
     // Document ID: usage
@@ -51,9 +50,11 @@ service cloud.firestore {
     // Helper Functions
     // ===============================================================
 
-    function isValidWorkspaceId(workspaceId) {
-      return workspaceId is string &&
-             workspaceId.matches('^[a-f0-9]{64}$');
+    function isOwner(userId) {
+      return request.auth != null &&
+             userId == 'owner' &&
+             request.auth.token.email == 'owner@example.com' &&
+             request.auth.token.firebase.sign_in_provider == 'password';
     }
 
     function hasRequiredFields(data, fields) {
@@ -125,7 +126,7 @@ service cloud.firestore {
              data.id == sessionId &&
              validStringLength(data.topic, 1, 200) &&
              validStringLength(data.level, 0, 120) &&
-             validStringLength(data.studyGuideText, 0, 65000) &&
+             validStringLength(data.studyGuideText, 0, 200000) &&
              (!('studyGuideTitle' in data) ||
                data.studyGuideTitle == null ||
                validStringLength(data.studyGuideTitle, 0, 300)) &&
@@ -146,15 +147,13 @@ service cloud.firestore {
 
     function isValidSettingsConfig(data) {
       let requiredAndAllowedFields = [
-        'encryptedKey',
-        'iv',
+        'geminiApiKey',
         'updatedAt'
       ];
 
       return hasRequiredFields(data, requiredAndAllowedFields) &&
              hasOnlyAllowedFields(data, requiredAndAllowedFields) &&
-             validStringLength(data.encryptedKey, 1, 2000) &&
-             validStringLength(data.iv, 1, 100) &&
+             validStringLength(data.geminiApiKey, 1, 500) &&
              data.updatedAt is number &&
              data.updatedAt > 0;
     }
@@ -185,30 +184,29 @@ service cloud.firestore {
     // Collection Rules
     // ===============================================================
 
-    // Explicitly deny top-level workspace reads/writes/listing to prevent enumeration
-    match /workspaces/{workspaceId} {
+    match /users/{userId} {
       allow read, write: if false;
 
       match /sessions/{sessionId} {
-        allow get, list: if isValidWorkspaceId(workspaceId);
-        allow create: if isValidWorkspaceId(workspaceId) &&
+        allow get, list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
                          isValidSession(request.resource.data, sessionId);
-        allow update: if isValidWorkspaceId(workspaceId) &&
+        allow update: if isOwner(userId) &&
                          isValidSession(request.resource.data, sessionId) &&
                          areImmutableFieldsUnchanged(['id', 'createdAt']);
-        allow delete: if isValidWorkspaceId(workspaceId);
+        allow delete: if isOwner(userId);
       }
 
       match /settings/{settingId} {
-        allow get: if isValidWorkspaceId(workspaceId) &&
+        allow get: if isOwner(userId) &&
                       settingId in ['config', 'usage'];
-        allow create: if isValidWorkspaceId(workspaceId) &&
+        allow create: if isOwner(userId) &&
                          ((settingId == 'config' && isValidSettingsConfig(request.resource.data)) ||
                           (settingId == 'usage' && isValidSettingsUsage(request.resource.data)));
-        allow update: if isValidWorkspaceId(workspaceId) &&
+        allow update: if isOwner(userId) &&
                          ((settingId == 'config' && isValidSettingsConfig(request.resource.data)) ||
                           (settingId == 'usage' && isValidSettingsUsage(request.resource.data)));
-        allow delete: if isValidWorkspaceId(workspaceId) &&
+        allow delete: if isOwner(userId) &&
                          settingId in ['config', 'usage'];
       }
     }

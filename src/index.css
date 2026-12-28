@@ -1144,7 +1144,7 @@ body,
   }
 }
 
-/* PIN Lock Screen */
+/* Sign-In Screen */
 .lock-screen {
   min-height: 100vh;
   display: flex;
@@ -1185,21 +1185,30 @@ body,
   line-height: 1.5;
 }
 
-.pin-input-wrap {
+.password-input-wrap {
   position: relative;
   display: flex;
   align-items: center;
 }
 
-.pin-icon {
+.password-icon {
   position: absolute;
   left: 12px;
   color: var(--text-muted);
   pointer-events: none;
 }
 
-.pin-input-wrap input {
+.password-input-wrap input {
   padding-left: 36px;
+}
+
+.retry-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  font-size: 0.82rem;
+  color: var(--text-secondary);
 }
 
 /* Daily Usage Progress Card */
