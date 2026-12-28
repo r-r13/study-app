@@ -7,16 +7,17 @@ import {
   Menu,
   RotateCcw,
   Send,
-  Sparkles,
   Square,
   Target,
   Timer,
 } from "lucide-react";
 import { Sidebar } from "./components/Sidebar";
 import { MasteryPanel } from "./components/MasteryPanel";
+import { ModelsDialog } from "./components/ModelsDialog";
 import { NewSessionForm } from "./components/NewSessionForm";
 import { MarkdownMessage } from "./components/MarkdownMessage";
 import { planTopics, sendTutorTurn, transcribePages } from "./lib/api";
+import { clearModelStatus } from "./lib/models";
 import { extractNotesFromFile } from "./lib/pdf";
 import type { ReadNotesFile } from "./lib/useNotesFile";
 import {
@@ -33,14 +34,13 @@ import {
   loadTodayUsage,
   recordUsage,
   subscribeToUsage,
-  updateDailyLimit,
 } from "./lib/usage";
 import {
   clearLocalData,
-  persistApiKey,
+  persistModels,
   persistSession,
   removeSession,
-  subscribeToApiKey,
+  subscribeToModels,
   subscribeToSessions,
 } from "./lib/storage";
 import type {
@@ -48,6 +48,7 @@ import type {
   DailyUsage,
   StudySession,
   TurnAction,
+  TutorModel,
 } from "./types";
 
 const THEME_KEY = "strict_tutor_theme_v1";
@@ -78,7 +79,7 @@ export default function App() {
   const [isSigningIn, setIsSigningIn] = useState<boolean>(false);
   const [signInError, setSignInError] = useState<string | null>(null);
 
-  const [apiKey, setApiKey] = useState<string>("");
+  const [models, setModels] = useState<TutorModel[]>([]);
   const [usage, setUsage] = useState<DailyUsage>(() => loadTodayUsage("default"));
   const [sessions, setSessions] = useState<StudySession[]>([]);
   const [syncMode, setSyncMode] = useState<"cloud" | "local">("local");
@@ -91,8 +92,7 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [trackerOpen, setTrackerOpen] = useState(false);
 
-  const [apiKeyModalOpen, setApiKeyModalOpen] = useState(false);
-  const [draftApiKey, setDraftApiKey] = useState("");
+  const [modelsOpen, setModelsOpen] = useState(false);
 
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -110,9 +110,8 @@ export default function App() {
       // Start clean whenever the app is locked or unlocked.
       setSessions([]);
       setActiveSessionId(null);
-      setApiKey("");
-      setDraftApiKey("");
-      setApiKeyModalOpen(false);
+      setModels([]);
+      setModelsOpen(false);
       setInputText("");
       setErrorBanner(null);
       setSyncMode("local");
@@ -153,14 +152,14 @@ export default function App() {
       else unsubSessions = fn;
     });
 
-    subscribeToApiKey(
+    subscribeToModels(
       userId,
-      (key) => {
-        if (!cancelled) setApiKey(key);
+      (items) => {
+        if (!cancelled) setModels(items);
       },
       (err) => {
         if (!cancelled) {
-          setErrorBanner(`Couldn't load your Gemini key: ${err.message}`);
+          setErrorBanner(`Couldn't load your AI models: ${err.message}`);
         }
       }
     ).then((fn) => {
@@ -227,25 +226,19 @@ export default function App() {
     }
   };
 
-  const ensureApiKey = (): boolean => {
-    if (apiKey.trim()) return true;
-    setDraftApiKey("");
-    setApiKeyModalOpen(true);
+  const ensureModel = (): boolean => {
+    if (models.length > 0) return true;
+    setModelsOpen(true);
     return false;
   };
 
   // Typed text is read on this device. Handwritten or scanned pages have no
-  // text to read, so pictures of them go to Gemini.
+  // text to read, so pictures of them go to a model that can read images.
   const readNotesFile: ReadNotesFile = (file, onProgress) =>
     extractNotesFromFile(file, {
       onProgress,
       transcribe: async (images, onWait) => {
-        if (!apiKey.trim()) {
-          throw new Error(
-            "Reading handwriting or scans needs Gemini. Add your Gemini API key, then upload the file again."
-          );
-        }
-        const res = await transcribePages({ images, apiKey, onWait });
+        const res = await transcribePages({ images, models, onWait });
         setUsage(await recordUsage(userId, res.totalTokens));
         return res.pages;
       },
@@ -254,7 +247,7 @@ export default function App() {
   /** Lists the topics for time-crunch mode if that's still to be done. */
   const withTopicPlan = async (session: StudySession) => {
     if (!needsTopicPlan(session)) return session;
-    const { coverFirst, totalTokens } = await planTopics({ session, apiKey });
+    const { coverFirst, totalTokens } = await planTopics({ session, models });
     setUsage(await recordUsage(userId, totalTokens));
     return { ...session, coverFirst };
   };
@@ -281,7 +274,7 @@ export default function App() {
           userMsg?.content ??
           `Start quizzing me on ${s.topic} (${s.level}).`,
         action: sendAs,
-        apiKey,
+        models,
       });
       setUsage(
         await recordUsage(
@@ -345,7 +338,7 @@ export default function App() {
     timeCrunch: boolean;
   }) => {
     if (!userId || isSending) return;
-    if (!ensureApiKey()) return;
+    if (!ensureModel()) return;
 
     const now = Date.now();
     const newSession: StudySession = {
@@ -374,7 +367,7 @@ export default function App() {
     action: Exclude<TurnAction, "start"> = "answer"
   ) => {
     if (!activeSession || !userId || isSending) return;
-    if (!ensureApiKey()) return;
+    if (!ensureModel()) return;
 
     const trimmed = text.trim();
     if (!trimmed && action === "answer") return;
@@ -434,7 +427,7 @@ export default function App() {
     Boolean(activeSession) && !isSending && lastMessage?.role !== "tutor";
 
   const handleRetry = async () => {
-    if (!activeSession || !needsRetry || !ensureApiKey()) return;
+    if (!activeSession || !needsRetry || !ensureModel()) return;
     if (!lastMessage) {
       await runTurn(activeSession, null, "start");
       return;
@@ -472,18 +465,16 @@ export default function App() {
     await persistSession(userId, updated);
   };
 
-  const handleSaveApiKey = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = draftApiKey.trim();
+  const handleChangeModels = async (next: TutorModel[]) => {
     if (!userId) return;
-    setApiKey(trimmed);
-    setApiKeyModalOpen(false);
+    setModels(next);
+    clearModelStatus();
     setErrorBanner(null);
     try {
-      await persistApiKey(userId, trimmed);
+      await persistModels(userId, next);
     } catch (err) {
       setErrorBanner(
-        err instanceof Error ? err.message : "Your key works for now but couldn't be saved."
+        err instanceof Error ? err.message : "Your models work for now but couldn't be saved."
       );
     }
   };
@@ -543,7 +534,7 @@ export default function App() {
         sessions={sessions}
         activeSessionId={activeSessionId}
         syncMode={syncMode}
-        hasApiKey={Boolean(apiKey)}
+        modelCount={models.length}
         usage={usage}
         theme={theme}
         isOpen={sidebarOpen}
@@ -558,15 +549,7 @@ export default function App() {
         }}
         onDeleteSession={handleDeleteSession}
         onLockApp={handleSignOut}
-        onOpenApiKeyModal={() => {
-          setDraftApiKey(apiKey);
-          setApiKeyModalOpen(true);
-        }}
-        onChangeDailyLimit={async (limit) => {
-          if (userId) {
-            setUsage(await updateDailyLimit(userId, limit));
-          }
-        }}
+        onOpenModels={() => setModelsOpen(true)}
         onToggleTheme={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
       />
 
@@ -657,6 +640,9 @@ export default function App() {
                           >
                             {msg.meta.outcome}
                           </span>
+                        )}
+                        {msg.meta.model && models.length > 1 && (
+                          <span className="meta-model">{msg.meta.model}</span>
                         )}
                       </div>
                     )}
@@ -791,51 +777,12 @@ export default function App() {
         />
       )}
 
-      {apiKeyModalOpen && (
-        <div
-          className="modal-backdrop"
-          onClick={() => setApiKeyModalOpen(false)}
-        >
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <Sparkles size={18} />
-              <h3>Gemini API Key</h3>
-            </div>
-            <p className="modal-desc">
-              Enter your free key from{" "}
-              <a
-                href="https://aistudio.google.com/apikey"
-                target="_blank"
-                rel="noreferrer"
-              >
-                aistudio.google.com/apikey
-              </a>
-              . It is saved in your private database and synced across your
-              devices, so you only have to enter it once.
-            </p>
-            <form onSubmit={handleSaveApiKey} className="modal-form">
-              <input
-                type="password"
-                placeholder="AIza..."
-                value={draftApiKey}
-                onChange={(e) => setDraftApiKey(e.target.value)}
-                autoFocus
-              />
-              <div className="modal-actions">
-                <button
-                  type="button"
-                  className="secondary-btn"
-                  onClick={() => setApiKeyModalOpen(false)}
-                >
-                  Cancel
-                </button>
-                <button type="submit" className="primary-btn">
-                  Save &amp; Sync Key
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+      {modelsOpen && (
+        <ModelsDialog
+          models={models}
+          onChange={handleChangeModels}
+          onClose={() => setModelsOpen(false)}
+        />
       )}
     </div>
   );

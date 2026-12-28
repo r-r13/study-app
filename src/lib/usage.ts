@@ -1,11 +1,10 @@
-import { doc, onSnapshot, runTransaction, setDoc } from "firebase/firestore";
+import { doc, onSnapshot, runTransaction } from "firebase/firestore";
 import { getDb } from "./firebase";
 import type { DailyUsage } from "../types";
 
 const USAGE_PREFIX = "strict_tutor_usage_v1_";
-const DEFAULT_DAILY_LIMIT = 250;
 
-export function getTodayKey(): string {
+function getTodayKey(): string {
   const now = new Date();
   const y = now.getFullYear();
   const m = String(now.getMonth() + 1).padStart(2, "0");
@@ -13,46 +12,24 @@ export function getTodayKey(): string {
   return `${y}-${m}-${d}`;
 }
 
+/** Counts from an earlier day, or that are missing, become zero. */
+function normalize(data: Partial<DailyUsage> | null | undefined): DailyUsage {
+  const date = getTodayKey();
+  if (data?.date !== date) return { date, requests: 0, totalTokens: 0 };
+  return {
+    date,
+    requests: typeof data.requests === "number" ? data.requests : 0,
+    totalTokens: typeof data.totalTokens === "number" ? data.totalTokens : 0,
+  };
+}
+
 export function loadTodayUsage(userId: string): DailyUsage {
-  const today = getTodayKey();
   try {
-    const raw = localStorage.getItem(USAGE_PREFIX + userId);
-    if (!raw) {
-      return {
-        date: today,
-        requests: 0,
-        totalTokens: 0,
-        dailyLimit: DEFAULT_DAILY_LIMIT,
-      };
-    }
-    const parsed = JSON.parse(raw) as Partial<DailyUsage>;
-    const limit =
-      typeof parsed.dailyLimit === "number" && parsed.dailyLimit > 0
-        ? parsed.dailyLimit
-        : DEFAULT_DAILY_LIMIT;
-    if (parsed.date !== today) {
-      const reset: DailyUsage = {
-        date: today,
-        requests: 0,
-        totalTokens: 0,
-        dailyLimit: limit,
-      };
-      localStorage.setItem(USAGE_PREFIX + userId, JSON.stringify(reset));
-      return reset;
-    }
-    return {
-      date: today,
-      requests: parsed.requests ?? 0,
-      totalTokens: parsed.totalTokens ?? 0,
-      dailyLimit: limit,
-    };
+    return normalize(
+      JSON.parse(localStorage.getItem(USAGE_PREFIX + userId) ?? "null")
+    );
   } catch {
-    return {
-      date: today,
-      requests: 0,
-      totalTokens: 0,
-      dailyLimit: DEFAULT_DAILY_LIMIT,
-    };
+    return normalize(null);
   }
 }
 
@@ -73,39 +50,16 @@ export async function subscribeToUsage(
   const db = await getDb();
   if (!db) return () => {};
 
-  const usageRef = doc(db, "users", userId, "settings", "usage");
   return onSnapshot(
-    usageRef,
+    doc(db, "users", userId, "settings", "usage"),
     (snap) => {
       if (!snap.exists()) return;
-      const data = snap.data() as Partial<DailyUsage>;
-      const today = getTodayKey();
-      const limit =
-        typeof data.dailyLimit === "number" && data.dailyLimit >= 10
-          ? data.dailyLimit
-          : DEFAULT_DAILY_LIMIT;
-
-      const normalized: DailyUsage =
-        data.date === today
-          ? {
-              date: today,
-              requests: typeof data.requests === "number" ? data.requests : 0,
-              totalTokens:
-                typeof data.totalTokens === "number" ? data.totalTokens : 0,
-              dailyLimit: limit,
-            }
-          : {
-              date: today,
-              requests: 0,
-              totalTokens: 0,
-              dailyLimit: limit,
-            };
-
-      saveLocalUsage(userId, normalized);
-      onUpdate(normalized);
+      const usage = normalize(snap.data());
+      saveLocalUsage(userId, usage);
+      onUpdate(usage);
     },
     () => {
-      // Fall back silently to localStorage if Firestore isn't enabled yet
+      // Keep using the local count if the database can't be reached
     }
   );
 }
@@ -115,54 +69,23 @@ export async function recordUsage(
   tokens: number,
   requests = 1
 ): Promise<DailyUsage> {
-  const today = getTodayKey();
-  const safeTokens = Math.max(0, Math.round(tokens));
-
-  const localCurrent = loadTodayUsage(userId);
-  const localNext: DailyUsage = {
-    ...localCurrent,
-    date: today,
-    requests: localCurrent.requests + requests,
-    totalTokens: localCurrent.totalTokens + safeTokens,
-  };
+  const add = (usage: DailyUsage): DailyUsage => ({
+    ...usage,
+    requests: usage.requests + requests,
+    totalTokens: usage.totalTokens + Math.max(0, Math.round(tokens)),
+  });
+  const localNext = add(loadTodayUsage(userId));
   saveLocalUsage(userId, localNext);
 
   const db = await getDb();
   if (!db) return localNext;
 
   try {
-    const usageRef = doc(db, "users", userId, "settings", "usage");
+    const ref = doc(db, "users", userId, "settings", "usage");
     const synced = await runTransaction(db, async (tx) => {
-      const snap = await tx.get(usageRef);
-      let next: DailyUsage;
-      if (!snap.exists()) {
-        next = localNext;
-      } else {
-        const data = snap.data() as Partial<DailyUsage>;
-        const limit =
-          typeof data.dailyLimit === "number" && data.dailyLimit >= 10
-            ? data.dailyLimit
-            : localCurrent.dailyLimit;
-        if (data.date === today) {
-          next = {
-            date: today,
-            requests:
-              (typeof data.requests === "number" ? data.requests : 0) + requests,
-            totalTokens:
-              (typeof data.totalTokens === "number" ? data.totalTokens : 0) +
-              safeTokens,
-            dailyLimit: limit,
-          };
-        } else {
-          next = {
-            date: today,
-            requests,
-            totalTokens: safeTokens,
-            dailyLimit: limit,
-          };
-        }
-      }
-      tx.set(usageRef, next);
+      const snap = await tx.get(ref);
+      const next = snap.exists() ? add(normalize(snap.data())) : localNext;
+      tx.set(ref, next);
       return next;
     });
     saveLocalUsage(userId, synced);
@@ -170,25 +93,4 @@ export async function recordUsage(
   } catch {
     return localNext;
   }
-}
-
-export async function updateDailyLimit(
-  userId: string,
-  dailyLimit: number
-): Promise<DailyUsage> {
-  const current = loadTodayUsage(userId);
-  const clamped = Math.max(10, Math.min(10000, Math.round(dailyLimit)));
-  const next: DailyUsage = { ...current, dailyLimit: clamped };
-  saveLocalUsage(userId, next);
-
-  const db = await getDb();
-  if (!db) return next;
-
-  try {
-    const usageRef = doc(db, "users", userId, "settings", "usage");
-    await setDoc(usageRef, next);
-  } catch {
-    // Ignore if Firestore not enabled yet
-  }
-  return next;
 }

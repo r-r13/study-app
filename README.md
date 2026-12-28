@@ -1,6 +1,6 @@
 # Strict Tutor
 
-A personal study app that quizzes you one question at a time until you master a topic. It's a React app on Firebase Hosting that calls Gemini (`gemini-helium`) straight from the browser. There is no backend.
+A personal study app that quizzes you one question at a time until you master a topic. It's a React app on Firebase Hosting that calls AI models straight from the browser. There is no backend.
 
 ## How it works
 
@@ -8,8 +8,9 @@ A personal study app that quizzes you one question at a time until you master a 
 - **Weak spots:** a missed concept comes back in different forms until it's answered right twice in a row.
 - **Mastery:** needs three advanced questions right in a row, no weak spots, and an answer from every section of the notes. The tutor only judges answers; the app does the counting (`src/lib/progress.ts`).
 - **Time crunch:** covers every topic once before retesting anything. Switch it on when starting a quiz, with the button under the chat, or by telling the tutor (`src/lib/cover.ts`).
-- **Notes:** paste text or upload PDF, DOCX, PPTX, text files or photos, up to 200,000 characters. Typed text is read on the device; handwritten and scanned pages are transcribed by Gemini. Notes can be added mid-session without losing progress.
-- **Sync:** sessions, usage and the Gemini key are stored in Firestore.
+- **Notes:** paste text or upload PDF, DOCX, PPTX, text files or photos, up to 200,000 characters. Typed text is read on the device; handwritten and scanned pages are transcribed by a model that can read images. Notes can be added mid-session without losing progress.
+- **AI models:** an ordered list you manage in the app (OpenRouter, Gemini, or any OpenAI-compatible service that allows browser calls). When one hits its limit or goes down, the next takes over (`src/lib/models.ts`).
+- **Sync:** sessions, usage, and the models with their keys are stored in Firestore.
 
 ## Access
 

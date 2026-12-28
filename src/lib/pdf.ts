@@ -138,7 +138,7 @@ async function extractPdfText(
     if (
       picturePages.length > CONFIRM_ABOVE_PAGES &&
       !window.confirm(
-        `${picturePages.length} pages look handwritten or scanned. Reading them will use about ${requests} Gemini requests. Continue?`
+        `${picturePages.length} pages look handwritten or scanned. Reading them will use about ${requests} AI requests. Continue?`
       )
     ) {
       return { text: "", warning: "Upload cancelled." };
@@ -156,7 +156,7 @@ async function extractPdfText(
           images.push(await renderPdfPage(await pdf.getPage(n)));
         }
         const texts = await transcribe(images, () =>
-          onProgress("Gemini is busy. Trying again shortly...")
+          onProgress("The AI model is busy. Trying again shortly...")
         );
         batch.forEach((n, k) => {
           if (texts[k]) pages[n - 1] = texts[k];
@@ -211,7 +211,7 @@ async function extractImageText(
 
   onProgress("Reading picture...");
   const [text] = await transcribe([canvasToJpeg(canvas)], () =>
-    onProgress("Gemini is busy. Trying again shortly...")
+    onProgress("The AI model is busy. Trying again shortly...")
   );
   return { text: text ?? "", warning: null };
 }

@@ -98,6 +98,7 @@ export function applyTutorTurn(
       questionConcept,
       conceptsTested: res.conceptsTested ?? [],
       notes: res.notes,
+      model: res.model,
     },
   };
   const messages = [...session.messages, message];

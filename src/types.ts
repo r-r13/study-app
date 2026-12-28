@@ -67,6 +67,8 @@ export interface ChatMessage {
     questionConcept?: string;
     conceptsTested?: string[];
     notes?: NotesProgress | null;
+    /** Which AI model replied. */
+    model?: string;
   };
 }
 
@@ -100,6 +102,7 @@ export interface TutorTurnResponse {
   /** Set when the student asks in chat to change the pace. */
   paceRequest?: "none" | "cover_all_first" | "normal";
   notes: NotesProgress | null;
+  model: string;
   usage?: {
     requests: number;
     inputTokens: number;
@@ -112,5 +115,17 @@ export interface DailyUsage {
   date: string;
   requests: number;
   totalTokens: number;
-  dailyLimit: number;
+}
+
+export type ModelProvider = "openrouter" | "gemini" | "custom";
+
+export interface TutorModel {
+  id: string;
+  provider: ModelProvider;
+  model: string;
+  /** API address, for "custom" only. Otherwise empty. */
+  baseUrl: string;
+  apiKey: string;
+  /** Whether to use it for handwritten pages and photos. */
+  readsImages: boolean;
 }

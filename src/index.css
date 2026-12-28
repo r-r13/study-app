@@ -1235,57 +1235,10 @@ body,
   color: var(--text-secondary);
 }
 
-.usage-count-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  background: none;
-  border: none;
-  padding: 0;
-  color: var(--text-primary);
+.usage-count {
   font-size: 0.76rem;
   font-weight: 600;
-  cursor: pointer;
-}
-
-.usage-count-btn:hover {
-  color: var(--accent);
-}
-
-.limit-edit-form input {
-  width: 64px;
-  padding: 2px 6px;
-  border-radius: 6px;
-  border: 1px solid var(--accent);
-  background: var(--bg-surface);
   color: var(--text-primary);
-  font-size: 0.76rem;
-  text-align: right;
-}
-
-.usage-bar {
-  height: 6px;
-  background: var(--bg-subtle);
-  border-radius: 999px;
-  overflow: hidden;
-}
-
-.usage-fill {
-  height: 100%;
-  border-radius: 999px;
-  transition: width 0.25s ease;
-}
-
-.usage-ok {
-  background: var(--accent);
-}
-
-.usage-warn {
-  background: var(--warn);
-}
-
-.usage-danger {
-  background: var(--danger);
 }
 
 .usage-sub {
@@ -1307,4 +1260,83 @@ body,
   gap: 8px;
   font-size: 0.88rem;
   cursor: pointer;
+}
+
+.meta-model {
+  margin-left: auto;
+  font-size: 0.7rem;
+  color: var(--text-muted);
+}
+
+.models-dialog {
+  max-width: 460px;
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+}
+
+.model-list {
+  list-style: none;
+  margin: 0 0 16px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.model-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.model-item .icon-btn:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.model-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.model-name {
+  font-size: 0.86rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.model-sub {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+.model-sub.resting {
+  color: var(--warn);
+}
+
+.model-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.model-field select {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-page);
+  color: var(--text-primary);
+  font-size: 0.92rem;
+}
+
+.modal-form .check-row input {
+  width: auto;
 }

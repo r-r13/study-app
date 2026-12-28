@@ -34,7 +34,7 @@ service cloud.firestore {
     //
     // Document ID: config
     // Fields:
-    //   - geminiApiKey: string (required, 1..500 chars)
+    //   - models: list (required, size <= 30, AI models and their keys in order of use)
     //   - updatedAt: number (required, > 0)
     //
     // Document ID: usage
@@ -42,7 +42,6 @@ service cloud.firestore {
     //   - date: string (required, 8..12 chars, e.g. '2026-12-25')
     //   - requests: int (required, 0..100000)
     //   - totalTokens: int (required, 0..1000000000)
-    //   - dailyLimit: int (required, 10..10000)
     //
     // ===============================================================
 
@@ -156,13 +155,13 @@ service cloud.firestore {
 
     function isValidSettingsConfig(data) {
       let requiredAndAllowedFields = [
-        'geminiApiKey',
+        'models',
         'updatedAt'
       ];
 
       return hasRequiredFields(data, requiredAndAllowedFields) &&
              hasOnlyAllowedFields(data, requiredAndAllowedFields) &&
-             validStringLength(data.geminiApiKey, 1, 500) &&
+             isValidList(data.models, 30) &&
              data.updatedAt is number &&
              data.updatedAt > 0;
     }
@@ -171,8 +170,7 @@ service cloud.firestore {
       let requiredAndAllowedFields = [
         'date',
         'requests',
-        'totalTokens',
-        'dailyLimit'
+        'totalTokens'
       ];
 
       return hasRequiredFields(data, requiredAndAllowedFields) &&
@@ -183,10 +181,7 @@ service cloud.firestore {
              data.requests <= 100000 &&
              data.totalTokens is int &&
              data.totalTokens >= 0 &&
-             data.totalTokens <= 1000000000 &&
-             data.dailyLimit is int &&
-             data.dailyLimit >= 10 &&
-             data.dailyLimit <= 10000;
+             data.totalTokens <= 1000000000;
     }
 
     // ===============================================================

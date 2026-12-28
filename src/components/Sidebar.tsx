@@ -1,4 +1,3 @@
-import { useState } from "react";
 import {
   BookOpen,
   CheckCircle2,
@@ -6,7 +5,6 @@ import {
   HardDrive,
   Lock,
   Moon,
-  Pencil,
   Plus,
   Sparkles,
   Sun,
@@ -19,7 +17,7 @@ interface SidebarProps {
   sessions: StudySession[];
   activeSessionId: string | null;
   syncMode: "cloud" | "local";
-  hasApiKey: boolean;
+  modelCount: number;
   usage: DailyUsage;
   theme: "light" | "dark";
   isOpen: boolean;
@@ -28,8 +26,7 @@ interface SidebarProps {
   onNewSession: () => void;
   onDeleteSession: (id: string) => void;
   onLockApp: () => void;
-  onOpenApiKeyModal: () => void;
-  onChangeDailyLimit: (limit: number) => void;
+  onOpenModels: () => void;
   onToggleTheme: () => void;
 }
 
@@ -49,7 +46,7 @@ export function Sidebar({
   sessions,
   activeSessionId,
   syncMode,
-  hasApiKey,
+  modelCount,
   usage,
   theme,
   isOpen,
@@ -58,25 +55,9 @@ export function Sidebar({
   onNewSession,
   onDeleteSession,
   onLockApp,
-  onOpenApiKeyModal,
-  onChangeDailyLimit,
+  onOpenModels,
   onToggleTheme,
 }: SidebarProps) {
-  const [editingLimit, setEditingLimit] = useState(false);
-  const [draftLimit, setDraftLimit] = useState(String(usage.dailyLimit));
-
-  const pct = Math.min(100, Math.round((usage.requests / usage.dailyLimit) * 100));
-  const barState = pct >= 90 ? "danger" : pct >= 75 ? "warn" : "ok";
-
-  const handleSaveLimit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const parsed = Number(draftLimit);
-    if (!Number.isNaN(parsed) && parsed > 0) {
-      onChangeDailyLimit(parsed);
-    }
-    setEditingLimit(false);
-  };
-
   return (
     <>
       {isOpen && <div className="drawer-backdrop" onClick={onClose} />}
@@ -179,59 +160,25 @@ export function Sidebar({
         <div className="sidebar-footer">
           <div
             className="usage-card"
-            title="Estimated free-tier usage today. Browsing history uses 0 requests."
+            title="Requests sent to your AI models today. Browsing history uses none."
           >
             <div className="usage-top">
-              <span className="usage-title">Daily Gemini Usage</span>
-              {editingLimit ? (
-                <form onSubmit={handleSaveLimit} className="limit-edit-form">
-                  <input
-                    type="number"
-                    min={10}
-                    max={10000}
-                    value={draftLimit}
-                    onChange={(e) => setDraftLimit(e.target.value)}
-                    onBlur={handleSaveLimit}
-                    autoFocus
-                  />
-                </form>
-              ) : (
-                <button
-                  type="button"
-                  className="usage-count-btn"
-                  title="Edit daily request limit"
-                  onClick={() => {
-                    setDraftLimit(String(usage.dailyLimit));
-                    setEditingLimit(true);
-                  }}
-                >
-                  <span>
-                    {usage.requests} / {usage.dailyLimit}
-                  </span>
-                  <Pencil size={11} />
-                </button>
-              )}
-            </div>
-            <div className="usage-bar">
-              <div
-                className={`usage-fill usage-${barState}`}
-                style={{ width: `${pct}%` }}
-              />
+              <span className="usage-title">AI Requests Today</span>
+              <span className="usage-count">{usage.requests}</span>
             </div>
             <div className="usage-sub">
-              <span>{usage.totalTokens.toLocaleString()} tokens today</span>
-              <span>{pct}%</span>
+              <span>{usage.totalTokens.toLocaleString()} tokens</span>
             </div>
           </div>
 
           <button
             type="button"
-            id="api-key-btn"
+            id="models-btn"
             className="footer-btn"
-            onClick={onOpenApiKeyModal}
+            onClick={onOpenModels}
           >
             <Sparkles size={15} />
-            <span>{hasApiKey ? "Gemini Key Synced" : "Add Gemini API Key"}</span>
+            <span>{modelCount > 0 ? `AI Models (${modelCount})` : "Add an AI Model"}</span>
           </button>
 
           <button

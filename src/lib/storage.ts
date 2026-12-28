@@ -8,7 +8,8 @@ import {
   setDoc,
 } from "firebase/firestore";
 import { getDb } from "./firebase";
-import type { StudySession } from "../types";
+import { PROVIDERS } from "./models";
+import type { StudySession, TutorModel } from "../types";
 
 const LOCAL_SESSIONS_PREFIX = "strict_tutor_sessions_v1_";
 const LOCAL_USAGE_PREFIX = "strict_tutor_usage_v1_";
@@ -112,11 +113,11 @@ export async function removeSession(
   await deleteDoc(ref);
 }
 
-// The Gemini key is kept only in the private settings document,
+// Models and their keys are kept only in the private settings document,
 // never in localStorage.
-export async function subscribeToApiKey(
+export async function subscribeToModels(
   userId: string,
-  onKey: (apiKey: string) => void,
+  onModels: (models: TutorModel[]) => void,
   onError: (err: Error) => void
 ): Promise<() => void> {
   const db = await getDb();
@@ -125,24 +126,37 @@ export async function subscribeToApiKey(
   return onSnapshot(
     doc(db, "users", userId, "settings", "config"),
     (snap) => {
-      const key = snap.data()?.geminiApiKey;
-      onKey(typeof key === "string" ? key : "");
+      const data = snap.data();
+      if (Array.isArray(data?.models)) {
+        onModels(data.models as TutorModel[]);
+      } else if (typeof data?.geminiApiKey === "string") {
+        // Saved before the app supported more than one model.
+        onModels([
+          {
+            id: "gemini",
+            provider: "gemini",
+            model: PROVIDERS.gemini.defaultModel,
+            baseUrl: "",
+            apiKey: data.geminiApiKey,
+            readsImages: true,
+          },
+        ]);
+      } else {
+        onModels([]);
+      }
     },
     onError
   );
 }
 
-export async function persistApiKey(
+export async function persistModels(
   userId: string,
-  apiKey: string
+  models: TutorModel[]
 ): Promise<void> {
   const db = await getDb();
-  if (!db) throw new Error("Couldn't connect to Firebase, so the key wasn't saved.");
-
-  const ref = doc(db, "users", userId, "settings", "config");
-  if (!apiKey) {
-    await deleteDoc(ref);
-    return;
-  }
-  await setDoc(ref, { geminiApiKey: apiKey, updatedAt: Date.now() });
+  if (!db) throw new Error("Couldn't connect to Firebase, so your models weren't saved.");
+  await setDoc(doc(db, "users", userId, "settings", "config"), {
+    models,
+    updatedAt: Date.now(),
+  });
 }
