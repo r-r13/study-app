@@ -23,8 +23,6 @@ dist-ssr
 *.sln
 *.sw?
 
-# Firebase & Backend build/secrets
+# Firebase cache and secrets
 .firebase
-functions/lib
-functions/.env*
 .env*

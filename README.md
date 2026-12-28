@@ -1,12 +1,28 @@
-# Strict Tutor — Adaptive Mastery Study App
+# Strict Tutor
 
-An adaptive study web app powered by Gemini (`gemini-helium`) and Firebase (Hosting, Firestore, and Cloud Functions v2) that quizzes you one question at a time until you master a topic.
+A personal study app that quizzes you one question at a time until you master a topic. It's a React app on Firebase Hosting that calls Gemini (`gemini-helium`) straight from the browser. There is no backend.
 
-## Features
+## How it works
 
-- **Strict Tutor Behavior**: One question at a time, adaptive difficulty (`foundational` -> `intermediate` -> `advanced` -> `challenge`), plain correction of wrong/partial answers, hints without spoilers, and varied question types (`recall`, `why`, `application`, `comparison`).
-- **Weak Spot Tracking**: Missed concepts are tracked and retested in different forms until answered correctly twice in a row.
-- **Zero Idle API Usage**: All study history, notes, and mastery progress are stored in Cloud Firestore (with `localStorage` fallback). Browsing past sessions or reviewing weak spots makes zero Gemini API calls.
-- **Private Cross-Device Sync**: Unlock with your password on any computer or phone to sync sessions in real time. The password is checked by Firebase Authentication (a single `owner@example.com` login), and Firestore rules deny everyone else.
-- **Notes & Study Guides**: Paste notes or upload PDF, DOCX, PPTX, text files or photos. Typed text is extracted client-side; handwritten and scanned pages are sent to Gemini to transcribe.
-- **Rich Formatting**: Full Markdown, code blocks, tables, and LaTeX math (`KaTeX`) with Light/Dark mode.
+- **Strict quizzing:** adaptive difficulty, plain correction of wrong or partial answers, hints without spoilers, and varied question types.
+- **Weak spots:** a missed concept comes back in different forms until it's answered right twice in a row.
+- **Mastery:** needs three advanced questions right in a row, no weak spots, and an answer from every section of the notes. The tutor only judges answers; the app does the counting (`src/lib/progress.ts`).
+- **Time crunch:** covers every topic once before retesting anything. Switch it on when starting a quiz, with the button under the chat, or by telling the tutor (`src/lib/cover.ts`).
+- **Notes:** paste text or upload PDF, DOCX, PPTX, text files or photos, up to 200,000 characters. Typed text is read on the device; handwritten and scanned pages are transcribed by Gemini. Notes can be added mid-session without losing progress.
+- **Sync:** sessions, usage and the Gemini key are stored in Firestore.
+
+## Access
+
+There is one user. The app signs in to Firebase Authentication as `owner@example.com` (a placeholder address) with a password, and `firestore.rules` denies everyone else. To reset a forgotten password, delete that user in the Firebase console and add it again; the study data stays.
+
+## Commands
+
+```sh
+npm install
+npm run dev      # run locally
+npm run lint
+npm run build    # type-check and build to dist/
+npx firebase-tools deploy --only hosting,firestore:rules --project strict-tutor-r13-2026
+```
+
+Deploy hosting and rules together, since the rules validate the shape of saved sessions.

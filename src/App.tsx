@@ -10,12 +10,13 @@ import {
   Sparkles,
   Square,
   Target,
+  Timer,
 } from "lucide-react";
 import { Sidebar } from "./components/Sidebar";
 import { MasteryPanel } from "./components/MasteryPanel";
 import { NewSessionForm } from "./components/NewSessionForm";
 import { MarkdownMessage } from "./components/MarkdownMessage";
-import { sendTutorTurn, transcribePages } from "./lib/api";
+import { planTopics, sendTutorTurn, transcribePages } from "./lib/api";
 import { extractNotesFromFile } from "./lib/pdf";
 import type { ReadNotesFile } from "./lib/useNotesFile";
 import {
@@ -24,9 +25,10 @@ import {
   signOutUser,
   subscribeToSignIn,
 } from "./lib/auth";
-import { updateConcepts } from "./lib/concepts";
+import { isCoverDone, needsTopicPlan, newCoverFirst } from "./lib/cover";
 import { clearLegacySecrets } from "./lib/legacy";
 import { carryOverNotes, getNotesCoverage, MAX_NOTES_CHARS } from "./lib/notes";
+import { applyTutorTurn } from "./lib/progress";
 import {
   loadTodayUsage,
   recordUsage,
@@ -46,7 +48,6 @@ import type {
   DailyUsage,
   StudySession,
   TurnAction,
-  TutorTurnResponse,
 } from "./types";
 
 const THEME_KEY = "strict_tutor_theme_v1";
@@ -57,33 +58,11 @@ function createId(): string {
     : `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
-function applyTutorTurnToSession(
-  session: StudySession,
-  res: TutorTurnResponse,
-  tutorMessage: ChatMessage
-): StudySession {
-  const { weakSpots, solidConcepts } = updateConcepts(session, res);
-  const messages = [...session.messages, tutorMessage];
-  const coverage = getNotesCoverage({
-    studyGuideText: session.studyGuideText,
-    messages,
-  });
-
+/** Resumes the topic checklist if there is one, or starts a new one. */
+function turnOnCoverFirst(session: StudySession): StudySession {
   return {
     ...session,
-    difficulty: res.nextDifficulty || session.difficulty,
-    consecutiveAdvancedCorrect:
-      typeof res.consecutiveAdvancedCorrect === "number"
-        ? res.consecutiveAdvancedCorrect
-        : session.consecutiveAdvancedCorrect,
-    masteryAchieved:
-      Boolean(res.masteryAchieved) &&
-      weakSpots.length === 0 &&
-      coverage.covered === coverage.total,
-    weakSpots,
-    solidConcepts,
-    messages,
-    updatedAt: Date.now(),
+    coverFirst: { ...(session.coverFirst ?? newCoverFirst()), active: true },
   };
 }
 
@@ -272,6 +251,14 @@ export default function App() {
       },
     });
 
+  /** Lists the topics for time-crunch mode if that's still to be done. */
+  const withTopicPlan = async (session: StudySession) => {
+    if (!needsTopicPlan(session)) return session;
+    const { coverFirst, totalTokens } = await planTopics({ session, apiKey });
+    setUsage(await recordUsage(userId, totalTokens));
+    return { ...session, coverFirst };
+  };
+
   /** Sends one turn. `session` must not include `userMsg` yet. */
   const runTurn = async (
     session: StudySession,
@@ -281,23 +268,19 @@ export default function App() {
     setErrorBanner(null);
     setIsSending(true);
 
-    const pending: StudySession = userMsg
-      ? {
-          ...session,
-          messages: [...session.messages, userMsg],
-          updatedAt: Date.now(),
-        }
-      : session;
-
-    try {
-      await persistSession(userId, pending);
-
+    const save = (s: StudySession) =>
+      persistSession(userId, {
+        ...s,
+        messages: userMsg ? [...s.messages, userMsg] : s.messages,
+        updatedAt: Date.now(),
+      });
+    const send = async (s: StudySession, sendAs: TurnAction) => {
       const res = await sendTutorTurn({
-        session,
+        session: s,
         userMessage:
           userMsg?.content ??
-          `Start quizzing me on ${session.topic} (${session.level}).`,
-        action,
+          `Start quizzing me on ${s.topic} (${s.level}).`,
+        action: sendAs,
         apiKey,
       });
       setUsage(
@@ -307,24 +290,43 @@ export default function App() {
           res.usage?.requests
         )
       );
+      return res;
+    };
 
-      const tutorMsg: ChatMessage = {
-        id: createId(),
-        role: "tutor",
-        content: res.reply,
-        createdAt: Date.now(),
-        meta: {
-          outcome: res.outcome,
-          difficulty: res.nextDifficulty,
-          questionType: res.questionType,
-          conceptsTested: res.conceptsTested,
-          notes: res.notes,
-        },
-      };
+    try {
+      await save(session);
+      let current = await withTopicPlan(session);
+      if (current !== session) await save(current);
+
+      let res = await send(current, action);
+      if (
+        res.paceRequest === "cover_all_first" &&
+        !current.coverFirst?.active &&
+        !isCoverDone(current)
+      ) {
+        // They asked for time-crunch mode in chat, so redo the turn with it on.
+        current = await withTopicPlan(turnOnCoverFirst(current));
+        await save(current);
+        if (current.coverFirst?.active) res = await send(current, action);
+      } else if (res.paceRequest === "normal" && current.coverFirst?.active) {
+        current = {
+          ...current,
+          coverFirst: { ...current.coverFirst, active: false, pending: null },
+        };
+      }
 
       await persistSession(
         userId,
-        applyTutorTurnToSession(pending, res, tutorMsg)
+        applyTutorTurn(
+          {
+            ...current,
+            messages: userMsg
+              ? [...current.messages, userMsg]
+              : current.messages,
+          },
+          res,
+          { id: createId(), createdAt: Date.now() }
+        )
       );
     } catch (err) {
       setErrorBanner(
@@ -340,6 +342,7 @@ export default function App() {
     level: string;
     studyGuideTitle: string | null;
     studyGuideText: string;
+    timeCrunch: boolean;
   }) => {
     if (!userId || isSending) return;
     if (!ensureApiKey()) return;
@@ -357,6 +360,7 @@ export default function App() {
       weakSpots: [],
       solidConcepts: [],
       messages: [],
+      ...(data.timeCrunch ? { coverFirst: newCoverFirst() } : {}),
       createdAt: now,
       updatedAt: now,
     };
@@ -367,7 +371,7 @@ export default function App() {
 
   const handleSendTurn = async (
     text: string,
-    action: "answer" | "hint" | "report" | "stop" = "answer"
+    action: Exclude<TurnAction, "start"> = "answer"
   ) => {
     if (!activeSession || !userId || isSending) return;
     if (!ensureApiKey()) return;
@@ -384,6 +388,8 @@ export default function App() {
         ? "How am I doing?"
         : action === "stop"
         ? "I want to stop and review my progress."
+        : action === "cover"
+        ? "I'm on a time crunch. Let's cover all the material before retesting anything."
         : trimmed;
 
     const userMsg: ChatMessage = {
@@ -394,7 +400,31 @@ export default function App() {
       meta: { action },
     };
 
-    await runTurn(activeSession, userMsg, action);
+    await runTurn(
+      action === "cover" ? turnOnCoverFirst(activeSession) : activeSession,
+      userMsg,
+      action
+    );
+  };
+
+  const handleToggleCoverFirst = async () => {
+    const cover = activeSession?.coverFirst;
+    if (!activeSession || isSending) return;
+    if (!cover?.active) {
+      await handleSendTurn("", "cover");
+      return;
+    }
+    try {
+      await persistSession(userId, {
+        ...activeSession,
+        coverFirst: { ...cover, active: false, pending: null },
+        updatedAt: Date.now(),
+      });
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error ? err.message : "Couldn't turn off time crunch."
+      );
+    }
   };
 
   // A session with no messages, or ending in a student message, is waiting on
@@ -690,6 +720,25 @@ export default function App() {
                 >
                   <Square size={13} />
                   <span>Stop &amp; Report</span>
+                </button>
+                <button
+                  type="button"
+                  className={`quick-chip ${
+                    activeSession.coverFirst?.active ? "active" : ""
+                  }`}
+                  aria-pressed={activeSession.coverFirst?.active ?? false}
+                  title="Cover every topic once before retesting any weak spots"
+                  disabled={isSending || isCoverDone(activeSession)}
+                  onClick={handleToggleCoverFirst}
+                >
+                  <Timer size={14} />
+                  <span>
+                    {isCoverDone(activeSession)
+                      ? "All topics covered"
+                      : activeSession.coverFirst?.active
+                      ? "Time crunch: on"
+                      : "Time crunch"}
+                  </span>
                 </button>
               </div>
 

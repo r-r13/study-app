@@ -53,6 +53,8 @@ export function MasteryPanel({
 
   const notesCoverage = useMemo(() => getNotesCoverage(session), [session]);
 
+  const topics = session.coverFirst?.topics ?? [];
+
   const handleSaveNotes = () => {
     onUpdateNotes(draftNotes, session.studyGuideTitle || "Custom Notes");
     setEditingNotes(false);
@@ -113,6 +115,14 @@ export function MasteryPanel({
                 </span>
               </div>
             )}
+            {topics.length > 0 && (
+              <div className="stat-row">
+                <span className="stat-label">Topics Covered</span>
+                <span className="stat-value">
+                  {topics.filter((t) => t.covered).length} / {topics.length}
+                </span>
+              </div>
+            )}
             {session.masteryAchieved && (
               <div className="mastery-banner">
                 <Award size={16} />
@@ -127,7 +137,9 @@ export function MasteryPanel({
               <span>Weak Spots ({session.weakSpots.length})</span>
             </div>
             <p className="panel-hint">
-              Missed concepts return until answered right twice in a row.
+              {session.coverFirst?.active
+                ? "Time crunch is on: these return after every topic is covered."
+                : "Missed concepts return until answered right twice in a row."}
             </p>
             {session.weakSpots.length === 0 ? (
               <div className="empty-pill">No active weak spots</div>

@@ -16,6 +16,11 @@ const SECTION_CHARS = 6000;
 
 const EVALUATED: TurnOutcome[] = ["correct", "partial", "wrong", "mastered"];
 
+/** Whether a turn graded an answer, rather than giving a hint or report. */
+export function isEvaluated(outcome: TurnOutcome): boolean {
+  return EVALUATED.includes(outcome);
+}
+
 export interface NotesPlan {
   id: string;
   sections: string[];
@@ -58,7 +63,7 @@ export function splitNotes(text: string): string[] {
 
 // Identifies one version of the notes, so section numbers are never
 // applied to different text. carryOverNotes moves progress between versions.
-function notesId(text: string): string {
+export function notesId(text: string): string {
   let hash = 0;
   for (let i = 0; i < text.length; i++) {
     hash = (hash * 31 + text.charCodeAt(i)) | 0;
@@ -94,7 +99,11 @@ export function getNotesCoverage(
   return { covered: counts.filter((n) => n > 0).length, total };
 }
 
-export function planNotes(session: StudySession): NotesPlan | null {
+/** `nextSection` overrides the usual least-answered-first order. */
+export function planNotes(
+  session: StudySession,
+  nextSection?: number
+): NotesPlan | null {
   const sections = splitNotes(session.studyGuideText);
   if (sections.length === 0) return null;
 
@@ -113,6 +122,10 @@ export function planNotes(session: StudySession): NotesPlan | null {
       fewest = n;
     }
   });
+
+  if (nextSection !== undefined && nextSection < sections.length) {
+    next = nextSection;
+  }
 
   return {
     id,
@@ -199,7 +212,7 @@ export function recordNotesTurn(
   outcome: TurnOutcome,
   askedFromNext: boolean
 ): NotesProgress {
-  const evaluated = EVALUATED.includes(outcome);
+  const evaluated = isEvaluated(outcome);
   return {
     id: plan.id,
     answered: evaluated ? plan.pending : null,
@@ -208,14 +221,14 @@ export function recordNotesTurn(
   };
 }
 
-export function buildNotesPrompt(plan: NotesPlan, hasWeakSpots: boolean): string {
+export function buildNotesPrompt(plan: NotesPlan, canRetest: boolean): string {
   const { sections, pending, next, remaining } = plan;
   if (sections.length === 1) {
     return `\nATTACHED NOTES / STUDY GUIDE (base your questions on this material):\n"""\n${sections[0]}\n"""\n`;
   }
 
   const label = (i: number) => `SECTION ${i + 1} OF ${sections.length}`;
-  const mayRetest = hasWeakSpots && pending !== null;
+  const mayRetest = canRetest && pending !== null;
   return `
 ATTACHED NOTES / STUDY GUIDE: The notes are long, so you see only the sections needed this turn. The app rotates through all of them.
 ${

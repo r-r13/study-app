@@ -9,8 +9,7 @@ service cloud.firestore {
     //
     // This is a single-user app. Everything lives under users/owner, and only
     // the one owner@example.com password login can read or write it. That
-    // address is a placeholder and must match OWNER_EMAIL in src/lib/auth.ts. The old PIN-based `workspaces` collection
-    // has no rule here, so the default deny blocks all access to it.
+    // address is a placeholder and must match OWNER_EMAIL in src/lib/auth.ts.
     //
     // Collection: users/{userId}/sessions
     // Document ID: {sessionId} (1..128 chars, must match `id` field)
@@ -26,6 +25,7 @@ service cloud.firestore {
     //   - weakSpots: list (required, size <= 100)
     //   - solidConcepts: list (required, size <= 200)
     //   - messages: list (required, size <= 500)
+    //   - coverFirst: map (optional, time-crunch checklist, topics size <= 500)
     //   - createdAt: number (required, > 0, immutable)
     //   - updatedAt: number (required, >= createdAt)
     //
@@ -83,6 +83,13 @@ service cloud.firestore {
     // Domain Validators
     // ===============================================================
 
+    function isValidCoverFirst(val) {
+      return val is map &&
+             val.keys().hasOnly(['active', 'notesId', 'topics', 'pending']) &&
+             val.active is bool &&
+             isValidList(val.topics, 500);
+    }
+
     function isValidSession(data, sessionId) {
       let requiredFields = [
         'id',
@@ -110,6 +117,7 @@ service cloud.firestore {
         'weakSpots',
         'solidConcepts',
         'messages',
+        'coverFirst',
         'createdAt',
         'updatedAt'
       ];
@@ -139,6 +147,7 @@ service cloud.firestore {
              isValidList(data.weakSpots, 100) &&
              isValidList(data.solidConcepts, 200) &&
              isValidList(data.messages, 500) &&
+             (!('coverFirst' in data) || isValidCoverFirst(data.coverFirst)) &&
              data.createdAt is number &&
              data.createdAt > 0 &&
              data.updatedAt is number &&

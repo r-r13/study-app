@@ -12,6 +12,7 @@ interface NewSessionFormProps {
     level: string;
     studyGuideTitle: string | null;
     studyGuideText: string;
+    timeCrunch: boolean;
   }) => void;
 }
 
@@ -31,6 +32,7 @@ export function NewSessionForm({
   const [level, setLevel] = useState("");
   const [studyGuideText, setStudyGuideText] = useState("");
   const [studyGuideTitle, setStudyGuideTitle] = useState<string | null>(null);
+  const [timeCrunch, setTimeCrunch] = useState(false);
   const notesFile = useNotesFile(onReadFile, (text, fileName) => {
     setStudyGuideTitle(fileName);
     setStudyGuideText(text);
@@ -45,6 +47,7 @@ export function NewSessionForm({
       level: level.trim() || "General",
       studyGuideTitle,
       studyGuideText: studyGuideText.trim(),
+      timeCrunch,
     });
   };
 
@@ -132,6 +135,17 @@ export function NewSessionForm({
               </div>
             )}
           </div>
+
+          <label className="check-row">
+            <input
+              type="checkbox"
+              checked={timeCrunch}
+              onChange={(e) => setTimeCrunch(e.target.checked)}
+            />
+            <span>
+              Time crunch: cover every topic once before retesting anything
+            </span>
+          </label>
 
           <button
             type="submit"

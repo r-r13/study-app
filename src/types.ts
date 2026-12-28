@@ -27,7 +27,30 @@ export interface NotesProgress {
   carried?: number[];
 }
 
-export type TurnAction = "start" | "answer" | "hint" | "report" | "stop";
+export type TurnAction =
+  | "start"
+  | "answer"
+  | "hint"
+  | "report"
+  | "stop"
+  | "cover";
+
+export interface CoverTopic {
+  name: string;
+  /** Index of the notes section it comes from. */
+  section: number;
+  covered: boolean;
+}
+
+/** Time-crunch mode: cover every topic once before retesting any. */
+export interface CoverFirst {
+  active: boolean;
+  /** Version of the notes the topics were listed from. */
+  notesId: string;
+  topics: CoverTopic[];
+  /** Index of the topic the open question is on. */
+  pending: number | null;
+}
 
 export interface ChatMessage {
   id: string;
@@ -40,6 +63,8 @@ export interface ChatMessage {
     outcome?: TurnOutcome;
     difficulty?: Difficulty;
     questionType?: QuestionType;
+    /** What the question in this message tests. */
+    questionConcept?: string;
     conceptsTested?: string[];
     notes?: NotesProgress | null;
   };
@@ -57,6 +82,7 @@ export interface StudySession {
   weakSpots: WeakSpot[];
   solidConcepts: string[];
   messages: ChatMessage[];
+  coverFirst?: CoverFirst;
   createdAt: number;
   updatedAt: number;
 }
@@ -70,8 +96,9 @@ export interface TutorTurnResponse {
   clearedConcepts: string[];
   missedConcepts: string[];
   newlySolidConcepts: string[];
-  consecutiveAdvancedCorrect: number;
-  masteryAchieved: boolean;
+  questionConcept: string;
+  /** Set when the student asks in chat to change the pace. */
+  paceRequest?: "none" | "cover_all_first" | "normal";
   notes: NotesProgress | null;
   usage?: {
     requests: number;
