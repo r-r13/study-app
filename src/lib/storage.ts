@@ -2,19 +2,35 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDocs,
   onSnapshot,
   orderBy,
   query,
   setDoc,
 } from "firebase/firestore";
 import { getDb } from "./firebase";
-import { PROVIDERS } from "./models";
 import type { StudySession, TutorModel } from "../types";
 
 const LOCAL_SESSIONS_PREFIX = "strict_tutor_sessions_v1_";
 const LOCAL_USAGE_PREFIX = "strict_tutor_usage_v1_";
 
-/** Removes cached data from the device when the app is locked. */
+/** Must match the session ids allowed by firestore.rules. */
+export const MAX_SESSIONS = 50;
+
+/**
+ * Sessions are stored in numbered slots, s0 to s49, which is how the database
+ * limits what each account can store. Undefined when all are taken.
+ */
+export function freeSessionId(sessions: StudySession[]): string | undefined {
+  const taken = new Set(sessions.map((s) => s.id));
+  const free = Array.from({ length: MAX_SESSIONS }, (_, i) => `s${i}`).filter(
+    (id) => !taken.has(id)
+  );
+  // Random, so two devices starting at once rarely pick the same one.
+  return free[Math.floor(Math.random() * free.length)];
+}
+
+/** Removes cached data from the device on sign-out. */
 export function clearLocalData(userId: string): void {
   localStorage.removeItem(LOCAL_SESSIONS_PREFIX + userId);
   localStorage.removeItem(LOCAL_USAGE_PREFIX + userId);
@@ -129,18 +145,6 @@ export async function subscribeToModels(
       const data = snap.data();
       if (Array.isArray(data?.models)) {
         onModels(data.models as TutorModel[]);
-      } else if (typeof data?.geminiApiKey === "string") {
-        // Saved before the app supported more than one model.
-        onModels([
-          {
-            id: "gemini",
-            provider: "gemini",
-            model: PROVIDERS.gemini.defaultModel,
-            baseUrl: "",
-            apiKey: data.geminiApiKey,
-            readsImages: true,
-          },
-        ]);
       } else {
         onModels([]);
       }
@@ -159,4 +163,17 @@ export async function persistModels(
     models,
     updatedAt: Date.now(),
   });
+}
+
+export async function deleteAllUserData(userId: string): Promise<void> {
+  const db = await getDb();
+  if (!db) throw new Error("Couldn't connect to Firebase.");
+  const sessions = await getDocs(collection(db, "users", userId, "sessions"));
+  await Promise.all([
+    ...sessions.docs.map((d) => deleteDoc(d.ref)),
+    deleteDoc(doc(db, "users", userId, "settings", "config")),
+    deleteDoc(doc(db, "users", userId, "settings", "usage")),
+  ]);
+  await deleteDoc(doc(db, "users", userId));
+  clearLocalData(userId);
 }

@@ -94,8 +94,20 @@ export function ModelsDialog({ models, onChange, onClose }: ModelsDialogProps) {
         </div>
         <p className="modal-desc">
           The tutor uses the first model that's ready. If it hits its limit or
-          goes down, the next one takes over.
+          goes down, the next one takes over. Models and keys are saved to your
+          account, so they work on all your devices.
         </p>
+
+        {models.length === 0 && (
+          <ol className="setup-steps">
+            <li>Pick a service. Gemini and OpenRouter both have free models.</li>
+            <li>Open its "get one" link, sign in there and create an API key.</li>
+            <li>
+              Paste the key below. Use a key made just for this app, so you can
+              cancel it without affecting anything else.
+            </li>
+          </ol>
+        )}
 
         {models.length > 0 && (
           <ol className="model-list">

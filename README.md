@@ -1,6 +1,6 @@
 # Strict Tutor
 
-A personal study app that quizzes you one question at a time until you master a topic. It's a React app on Firebase Hosting that calls AI models straight from the browser. There is no backend.
+A study app that quizzes you one question at a time until you master a topic. It's a React app on Firebase Hosting that calls AI models straight from the browser. There is no backend.
 
 ## How it works
 
@@ -14,7 +14,15 @@ A personal study app that quizzes you one question at a time until you master a 
 
 ## Access
 
-There is one user. The app signs in to Firebase Authentication as `owner@example.com` (a placeholder address) with a password, and `firestore.rules` denies everyone else. To reset a forgotten password, delete that user in the Firebase console and add it again; the study data stays.
+Accounts use Firebase Authentication with email and password or Google. Someone who joined with Google can add a password under **Account**. A new account has to verify its email and enter an invite code before it can save anything (`src/Gate.tsx`, `src/lib/auth.ts`). `firestore.rules` keeps each account to its own data and to 50 sessions.
+
+- **Invite codes:** each is a document in the `invites` collection, made in the Firebase console. The document ID is the code (8 to 64 letters, digits or dashes). Delete it to stop new people joining.
+- **Blocking someone:** disable their user under Authentication in the Firebase console.
+- **API keys** are saved to each account without encryption, so anyone with access to the Firebase project can read them. The app tells people this before they join.
+
+## Demo
+
+`/demo` is a public, scripted sample quiz (`src/lib/demo.ts`, `src/Demo.tsx`). It needs no account, calls no AI, and never loads the Firebase code. It uses the same progress rules as the real app.
 
 ## Commands
 

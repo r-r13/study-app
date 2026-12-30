@@ -1,9 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   BarChart3,
-  BookOpen,
   HelpCircle,
-  Lock,
   Menu,
   RotateCcw,
   Send,
@@ -11,25 +9,21 @@ import {
   Target,
   Timer,
 } from "lucide-react";
+import { AccountDialog } from "./components/AccountDialog";
 import { Sidebar } from "./components/Sidebar";
 import { MasteryPanel } from "./components/MasteryPanel";
 import { ModelsDialog } from "./components/ModelsDialog";
 import { NewSessionForm } from "./components/NewSessionForm";
-import { MarkdownMessage } from "./components/MarkdownMessage";
+import { MessageBubble } from "./components/MessageBubble";
 import { planTopics, sendTutorTurn, transcribePages } from "./lib/api";
 import { clearModelStatus } from "./lib/models";
 import { extractNotesFromFile } from "./lib/pdf";
 import type { ReadNotesFile } from "./lib/useNotesFile";
-import {
-  OWNER_ID,
-  signInWithPassword,
-  signOutUser,
-  subscribeToSignIn,
-} from "./lib/auth";
+import { signOutUser, type Account } from "./lib/auth";
 import { isCoverDone, needsTopicPlan, newCoverFirst } from "./lib/cover";
-import { clearLegacySecrets } from "./lib/legacy";
 import { carryOverNotes, getNotesCoverage, MAX_NOTES_CHARS } from "./lib/notes";
 import { applyTutorTurn } from "./lib/progress";
+import { applyTheme, loadTheme, type Theme } from "./lib/theme";
 import {
   loadTodayUsage,
   recordUsage,
@@ -37,6 +31,8 @@ import {
 } from "./lib/usage";
 import {
   clearLocalData,
+  freeSessionId,
+  MAX_SESSIONS,
   persistModels,
   persistSession,
   removeSession,
@@ -50,8 +46,6 @@ import type {
   TurnAction,
   TutorModel,
 } from "./types";
-
-const THEME_KEY = "strict_tutor_theme_v1";
 
 function createId(): string {
   return crypto.randomUUID
@@ -67,20 +61,17 @@ function turnOnCoverFirst(session: StudySession): StudySession {
   };
 }
 
-export default function App() {
-  const [theme, setTheme] = useState<"light" | "dark">(() => {
-    const saved = localStorage.getItem(THEME_KEY);
-    return saved === "dark" ? "dark" : "light";
-  });
+interface AppProps {
+  account: Account;
+  onAccountChange: () => Promise<void>;
+}
 
-  const [userId, setUserId] = useState<string>("");
-  const [passwordInput, setPasswordInput] = useState<string>("");
-  const [authChecked, setAuthChecked] = useState<boolean>(false);
-  const [isSigningIn, setIsSigningIn] = useState<boolean>(false);
-  const [signInError, setSignInError] = useState<string | null>(null);
+export default function App({ account, onAccountChange }: AppProps) {
+  const userId = account.uid;
+  const [theme, setTheme] = useState<Theme>(loadTheme);
 
   const [models, setModels] = useState<TutorModel[]>([]);
-  const [usage, setUsage] = useState<DailyUsage>(() => loadTodayUsage("default"));
+  const [usage, setUsage] = useState<DailyUsage>(() => loadTodayUsage(userId));
   const [sessions, setSessions] = useState<StudySession[]>([]);
   const [syncMode, setSyncMode] = useState<"cloud" | "local">("local");
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
@@ -93,43 +84,15 @@ export default function App() {
   const [trackerOpen, setTrackerOpen] = useState(false);
 
   const [modelsOpen, setModelsOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
 
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    document.documentElement.setAttribute("data-theme", theme);
-    localStorage.setItem(THEME_KEY, theme);
+    applyTheme(theme);
   }, [theme]);
 
   useEffect(() => {
-    clearLegacySecrets();
-    let unsub: (() => void) | undefined;
-    let cancelled = false;
-    subscribeToSignIn((signedIn) => {
-      if (cancelled) return;
-      // Start clean whenever the app is locked or unlocked.
-      setSessions([]);
-      setActiveSessionId(null);
-      setModels([]);
-      setModelsOpen(false);
-      setInputText("");
-      setErrorBanner(null);
-      setSyncMode("local");
-      setUserId(signedIn ? OWNER_ID : "");
-      setAuthChecked(true);
-    }).then((fn) => {
-      if (cancelled) fn();
-      else unsub = fn;
-    });
-    return () => {
-      cancelled = true;
-      if (unsub) unsub();
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!userId) return;
-    setUsage(loadTodayUsage(userId));
     let unsubSessions: (() => void) | undefined;
     let unsubKey: (() => void) | undefined;
     let unsubUsage: (() => void) | undefined;
@@ -193,25 +156,15 @@ export default function App() {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [activeSession?.messages.length, isSending]);
 
-  const handleSignIn = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSignInError(null);
-    setIsSigningIn(true);
-    const error = await signInWithPassword(passwordInput);
-    setSignInError(error);
-    if (!error) setPasswordInput("");
-    setIsSigningIn(false);
-  };
-
   const handleSignOut = async () => {
     if (isSending) {
-      setErrorBanner("Wait for the tutor to finish replying, then lock the app.");
+      setErrorBanner("Wait for the tutor to finish replying, then sign out.");
       return;
     }
     if (
       syncMode === "local" &&
       !window.confirm(
-        "Cloud sync isn't active, so recent work on this device may not be saved to the cloud. Lock anyway?"
+        "Cloud sync isn't active, so recent work on this device may not be saved to the cloud. Sign out anyway?"
       )
     ) {
       return;
@@ -220,9 +173,8 @@ export default function App() {
     try {
       await signOutUser();
       clearLocalData(signedOutUser);
-      setSidebarOpen(false);
     } catch {
-      setErrorBanner("Couldn't lock the app. Please try again.");
+      setErrorBanner("Couldn't sign out. Please try again.");
     }
   };
 
@@ -337,12 +289,19 @@ export default function App() {
     studyGuideText: string;
     timeCrunch: boolean;
   }) => {
-    if (!userId || isSending) return;
+    if (isSending) return;
     if (!ensureModel()) return;
+    const id = freeSessionId(sessions);
+    if (!id) {
+      setErrorBanner(
+        `You have ${MAX_SESSIONS} sessions, which is the limit. Delete one to start another.`
+      );
+      return;
+    }
 
     const now = Date.now();
     const newSession: StudySession = {
-      id: createId(),
+      id,
       topic: data.topic,
       level: data.level,
       studyGuideTitle: data.studyGuideTitle,
@@ -366,7 +325,7 @@ export default function App() {
     text: string,
     action: Exclude<TurnAction, "start"> = "answer"
   ) => {
-    if (!activeSession || !userId || isSending) return;
+    if (!activeSession || isSending) return;
     if (!ensureModel()) return;
 
     const trimmed = text.trim();
@@ -440,7 +399,6 @@ export default function App() {
   };
 
   const handleDeleteSession = async (id: string) => {
-    if (!userId) return;
     if (activeSessionId === id) {
       setActiveSessionId(null);
     }
@@ -448,7 +406,7 @@ export default function App() {
   };
 
   const handleUpdateNotes = async (notes: string, title: string | null) => {
-    if (!activeSession || !userId) return;
+    if (!activeSession) return;
     const studyGuideText = notes.slice(0, MAX_NOTES_CHARS);
     const messages = carryOverNotes(activeSession, studyGuideText);
     const coverage = getNotesCoverage({ studyGuideText, messages });
@@ -466,7 +424,6 @@ export default function App() {
   };
 
   const handleChangeModels = async (next: TutorModel[]) => {
-    if (!userId) return;
     setModels(next);
     clearModelStatus();
     setErrorBanner(null);
@@ -478,55 +435,6 @@ export default function App() {
       );
     }
   };
-
-  if (!authChecked) {
-    return <div className="lock-screen" />;
-  }
-
-  if (!userId) {
-    return (
-      <div className="lock-screen">
-        <div className="lock-card">
-          <div className="lock-brand">
-            <BookOpen size={24} className="brand-icon" />
-            <h1>Strict Tutor</h1>
-          </div>
-          <p className="lock-desc">
-            Enter your password to open your study workspace. This device will
-            stay unlocked until you lock it.
-          </p>
-          <form onSubmit={handleSignIn} className="modal-form">
-            <div className="password-input-wrap">
-              <Lock size={16} className="password-icon" />
-              <input
-                id="password-input"
-                type="password"
-                placeholder="Enter password"
-                aria-label="Password"
-                autoComplete="current-password"
-                value={passwordInput}
-                onChange={(e) => setPasswordInput(e.target.value)}
-                autoFocus
-              />
-            </div>
-            {signInError && (
-              <div className="error-text" role="alert">
-                {signInError}
-              </div>
-            )}
-            <button
-              type="submit"
-              id="unlock-btn"
-              className="primary-btn large full-width"
-              disabled={isSigningIn || !passwordInput}
-            >
-              {isSigningIn ? "Unlocking..." : "Unlock"}
-            </button>
-          </form>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="app-shell">
@@ -548,7 +456,10 @@ export default function App() {
           setErrorBanner(null);
         }}
         onDeleteSession={handleDeleteSession}
-        onLockApp={handleSignOut}
+        onSignOut={handleSignOut}
+        onOpenAccount={() => {
+          if (!isSending) setAccountOpen(true);
+        }}
         onOpenModels={() => setModelsOpen(true)}
         onToggleTheme={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
       />
@@ -611,44 +522,11 @@ export default function App() {
           <div className="chat-container">
             <div className="messages-scroll">
               {activeSession.messages.map((msg) => (
-                <div
+                <MessageBubble
                   key={msg.id}
-                  className={`message-row ${
-                    msg.role === "user" ? "user-row" : "tutor-row"
-                  }`}
-                >
-                  <div
-                    className={`message-bubble ${
-                      msg.role === "user" ? "user-bubble" : "tutor-bubble"
-                    }`}
-                  >
-                    {msg.role === "tutor" && msg.meta && (
-                      <div className="msg-meta-bar">
-                        {msg.meta.difficulty && (
-                          <span className={`meta-pill diff-${msg.meta.difficulty}`}>
-                            {msg.meta.difficulty}
-                          </span>
-                        )}
-                        {msg.meta.questionType && (
-                          <span className="meta-pill type-pill">
-                            {msg.meta.questionType}
-                          </span>
-                        )}
-                        {msg.meta.outcome && msg.meta.outcome !== "intro" && (
-                          <span
-                            className={`meta-pill outcome-${msg.meta.outcome}`}
-                          >
-                            {msg.meta.outcome}
-                          </span>
-                        )}
-                        {msg.meta.model && models.length > 1 && (
-                          <span className="meta-model">{msg.meta.model}</span>
-                        )}
-                      </div>
-                    )}
-                    <MarkdownMessage content={msg.content} />
-                  </div>
-                </div>
+                  message={msg}
+                  showModel={models.length > 1}
+                />
               ))}
 
               {isSending && (
@@ -782,6 +660,14 @@ export default function App() {
           models={models}
           onChange={handleChangeModels}
           onClose={() => setModelsOpen(false)}
+        />
+      )}
+
+      {accountOpen && (
+        <AccountDialog
+          account={account}
+          onAccountChange={onAccountChange}
+          onClose={() => setAccountOpen(false)}
         />
       )}
     </div>

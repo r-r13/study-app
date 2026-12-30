@@ -7,14 +7,24 @@ service cloud.firestore {
     // Assumed Data Model
     // ===============================================================
     //
-    // This is a single-user app. Everything lives under users/owner, and only
-    // the one owner@example.com password login can read or write it. That
-    // address is a placeholder and must match OWNER_EMAIL in src/lib/auth.ts.
+    // Each account's data lives under users/{its Firebase uid}. Only that
+    // account can read it, and it can only save once it has joined with an
+    // invite code. API keys in settings/config are not encrypted, so anyone
+    // with access to this project's Firebase console can see them.
+    //
+    // Collection: invites
+    // Document ID: {code} (8..64 letters, digits or dashes)
+    //   Made by hand in the Firebase console. Deleting one stops new people
+    //   joining with it; accounts that already joined keep working.
+    //
+    // Document: users/{userId}  (the profile, created by joining)
+    //   - invite: string (required, an existing invite code)
+    //   - createdAt: number (required, > 0)
     //
     // Collection: users/{userId}/sessions
-    // Document ID: {sessionId} (1..128 chars, must match `id` field)
+    // Document ID: {sessionId} (s0..s49, which caps each account at 50; must match `id`)
     // Fields:
-    //   - id: string (required, 1..128 chars, immutable, must equal sessionId)
+    //   - id: string (required, immutable, must equal sessionId)
     //   - topic: string (required, 1..200 chars)
     //   - level: string (required, 0..120 chars)
     //   - studyGuideText: string (required, 0..200000 chars; matches MAX_NOTES_CHARS)
@@ -49,11 +59,19 @@ service cloud.firestore {
     // Helper Functions
     // ===============================================================
 
-    function isOwner(userId) {
-      return request.auth != null &&
-             userId == 'owner' &&
-             request.auth.token.email == 'owner@example.com' &&
-             request.auth.token.firebase.sign_in_provider == 'password';
+    function isSelf(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+
+    function hasVerifiedEmail() {
+      return request.auth.token.email_verified == true;
+    }
+
+    // Costs one extra read, so it's only used for saving.
+    function isMember(userId) {
+      return isSelf(userId) &&
+             hasVerifiedEmail() &&
+             exists(/databases/$(database)/documents/users/$(userId));
     }
 
     function hasRequiredFields(data, fields) {
@@ -129,7 +147,7 @@ service cloud.firestore {
 
       return hasRequiredFields(data, requiredFields) &&
              hasOnlyAllowedFields(data, allowedFields) &&
-             validStringLength(data.id, 1, 128) &&
+             sessionId.matches('s([0-9]|[1-4][0-9])') &&
              data.id == sessionId &&
              validStringLength(data.topic, 1, 200) &&
              validStringLength(data.level, 0, 120) &&
@@ -151,6 +169,15 @@ service cloud.firestore {
              data.createdAt > 0 &&
              data.updatedAt is number &&
              data.updatedAt >= data.createdAt;
+    }
+
+    function isValidProfile(data) {
+      return data.keys().hasAll(['invite', 'createdAt']) &&
+             data.keys().hasOnly(['invite', 'createdAt']) &&
+             data.invite is string &&
+             data.invite.matches('[A-Za-z0-9-]{8,64}') &&
+             data.createdAt is number &&
+             data.createdAt > 0;
     }
 
     function isValidSettingsConfig(data) {
@@ -189,29 +216,30 @@ service cloud.firestore {
     // ===============================================================
 
     match /users/{userId} {
-      allow read, write: if false;
+      allow get: if isSelf(userId);
+      allow create: if isSelf(userId) &&
+                       hasVerifiedEmail() &&
+                       isValidProfile(request.resource.data) &&
+                       exists(/databases/$(database)/documents/invites/$(request.resource.data.invite));
+      allow delete: if isSelf(userId);
 
       match /sessions/{sessionId} {
-        allow get, list: if isOwner(userId);
-        allow create: if isOwner(userId) &&
+        allow get, list: if isSelf(userId);
+        allow create: if isMember(userId) &&
                          isValidSession(request.resource.data, sessionId);
-        allow update: if isOwner(userId) &&
+        allow update: if isMember(userId) &&
                          isValidSession(request.resource.data, sessionId) &&
                          areImmutableFieldsUnchanged(['id', 'createdAt']);
-        allow delete: if isOwner(userId);
+        allow delete: if isSelf(userId);
       }
 
       match /settings/{settingId} {
-        allow get: if isOwner(userId) &&
+        allow get: if isSelf(userId) &&
                       settingId in ['config', 'usage'];
-        allow create: if isOwner(userId) &&
+        allow create, update: if isMember(userId) &&
                          ((settingId == 'config' && isValidSettingsConfig(request.resource.data)) ||
                           (settingId == 'usage' && isValidSettingsUsage(request.resource.data)));
-        allow update: if isOwner(userId) &&
-                         ((settingId == 'config' && isValidSettingsConfig(request.resource.data)) ||
-                          (settingId == 'usage' && isValidSettingsUsage(request.resource.data)));
-        allow delete: if isOwner(userId) &&
-                         settingId in ['config', 'usage'];
+        allow delete: if isSelf(userId);
       }
     }
 

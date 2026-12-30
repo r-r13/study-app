@@ -19,10 +19,11 @@ interface MasteryPanelProps {
   session: StudySession;
   isOpen: boolean;
   /** True while the tutor is replying; its save would overwrite new notes. */
-  isBusy: boolean;
-  onReadFile: ReadNotesFile;
+  isBusy?: boolean;
   onClose: () => void;
-  onUpdateNotes: (notes: string, title: string | null) => void;
+  /** Leave out both of these to show the notes without editing. */
+  onReadFile?: ReadNotesFile;
+  onUpdateNotes?: (notes: string, title: string | null) => void;
 }
 
 const DIFFICULTY_LABELS: Record<string, string> = {
@@ -32,11 +33,14 @@ const DIFFICULTY_LABELS: Record<string, string> = {
   challenge: "Final Challenge",
 };
 
+const noReader: ReadNotesFile = () =>
+  Promise.reject(new Error("Notes can't be changed here."));
+
 export function MasteryPanel({
   session,
   isOpen,
-  isBusy,
-  onReadFile,
+  isBusy = false,
+  onReadFile = noReader,
   onClose,
   onUpdateNotes,
 }: MasteryPanelProps) {
@@ -56,7 +60,7 @@ export function MasteryPanel({
   const topics = session.coverFirst?.topics ?? [];
 
   const handleSaveNotes = () => {
-    onUpdateNotes(draftNotes, session.studyGuideTitle || "Custom Notes");
+    onUpdateNotes?.(draftNotes, session.studyGuideTitle || "Custom Notes");
     setEditingNotes(false);
   };
 
@@ -266,17 +270,19 @@ export function MasteryPanel({
                           (session.studyGuideText.length > 1200 ? "..." : "")
                         : "No notes attached to this session."}
                     </div>
-                    <button
-                      type="button"
-                      className="secondary-btn small full-width"
-                      onClick={() => {
-                        setDraftNotes(session.studyGuideText);
-                        notesFile.setError(null);
-                        setEditingNotes(true);
-                      }}
-                    >
-                      {session.studyGuideText ? "Edit or Add Notes" : "Attach Notes"}
-                    </button>
+                    {onUpdateNotes && (
+                      <button
+                        type="button"
+                        className="secondary-btn small full-width"
+                        onClick={() => {
+                          setDraftNotes(session.studyGuideText);
+                          notesFile.setError(null);
+                          setEditingNotes(true);
+                        }}
+                      >
+                        {session.studyGuideText ? "Edit or Add Notes" : "Attach Notes"}
+                      </button>
+                    )}
                   </>
                 )}
               </div>

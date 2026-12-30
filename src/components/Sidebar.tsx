@@ -3,12 +3,13 @@ import {
   CheckCircle2,
   Cloud,
   HardDrive,
-  Lock,
+  LogOut,
   Moon,
   Plus,
   Sparkles,
   Sun,
   Trash2,
+  UserRound,
   X,
 } from "lucide-react";
 import type { DailyUsage, StudySession } from "../types";
@@ -25,7 +26,8 @@ interface SidebarProps {
   onSelectSession: (id: string) => void;
   onNewSession: () => void;
   onDeleteSession: (id: string) => void;
-  onLockApp: () => void;
+  onSignOut: () => void;
+  onOpenAccount: () => void;
   onOpenModels: () => void;
   onToggleTheme: () => void;
 }
@@ -54,7 +56,8 @@ export function Sidebar({
   onSelectSession,
   onNewSession,
   onDeleteSession,
-  onLockApp,
+  onSignOut,
+  onOpenAccount,
   onOpenModels,
   onToggleTheme,
 }: SidebarProps) {
@@ -183,12 +186,22 @@ export function Sidebar({
 
           <button
             type="button"
-            id="lock-app-btn"
+            id="account-btn"
             className="footer-btn"
-            onClick={onLockApp}
+            onClick={onOpenAccount}
           >
-            <Lock size={15} />
-            <span>Lock Study App</span>
+            <UserRound size={15} />
+            <span>Account</span>
+          </button>
+
+          <button
+            type="button"
+            id="sign-out-btn"
+            className="footer-btn"
+            onClick={onSignOut}
+          >
+            <LogOut size={15} />
+            <span>Sign Out</span>
           </button>
 
           <div className="footer-row">

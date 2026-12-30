@@ -28,6 +28,18 @@ function getEnvFirebaseConfig() {
   };
 }
 
+function connectServices(app: FirebaseApp): FirebaseServices {
+  const services = { auth: getAuth(app), db: getFirestore(app) };
+
+  // Local testing only; stripped from production builds.
+  if (import.meta.env.DEV && import.meta.env.VITE_USE_EMULATORS === "true") {
+    connectAuthEmulator(services.auth, "http://127.0.0.1:9099");
+    connectFirestoreEmulator(services.db, "127.0.0.1", 8080);
+  }
+
+  return services;
+}
+
 async function initFirebase(): Promise<FirebaseServices | null> {
   try {
     let config = getEnvFirebaseConfig();
@@ -47,15 +59,7 @@ async function initFirebase(): Promise<FirebaseServices | null> {
 
     const app: FirebaseApp =
       getApps().length > 0 ? getApps()[0] : initializeApp(config);
-    const services = { auth: getAuth(app), db: getFirestore(app) };
-
-    // Local testing only; stripped from production builds.
-    if (import.meta.env.DEV && import.meta.env.VITE_USE_EMULATORS === "true") {
-      connectAuthEmulator(services.auth, "http://127.0.0.1:9099");
-      connectFirestoreEmulator(services.db, "127.0.0.1", 8080);
-    }
-
-    return services;
+    return connectServices(app);
   } catch {
     return null;
   }
